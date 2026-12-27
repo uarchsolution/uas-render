@@ -1,0 +1,104 @@
+const $=q=>document.querySelector(q),esc=x=>String(x??'').replace(/[<>"'&]/g,c=>'&#'+c.charCodeAt(0)+';'),demo=location.protocol==='file:'||window.PREVIEW
+const pages=['Overview','Applications','Clients','Licenses','Devices','Releases','Payments','Activity']
+const paths=['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M12 2 2 7l10 5 10-5z M2 12l10 5 10-5 M2 17l10 5 10-5','M3 21v-2a6 6 0 0 1 12 0v2 M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M17 4q6 4 0 8 M18 15q4 1 4 6','M12 2 3 6v6q0 6 9 10 9-4 9-10V6z M8 12l3 3 5-6','M6 2h12v20H6z M11 18h2','M12 16V3 M6 9l6-6 6 6 M3 15v6h18v-6','M3 6h18v14H3z M3 6V4h15v2 M21 11h-7v5h7','M3 12a9 9 0 1 0 2-6 M3 3v5h5 M12 7v5l4 2']
+const icon=i=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[i]}"/></svg>`
+const cash=n=>'৳'+Number(n).toLocaleString('en-IN'),day=()=>new Date(Date.now()+21600000).toISOString().slice(0,10)
+let data=initial(),page=0
+const get=(type,id)=>data[type].find(x=>x.id===id)||{},name=(t,id)=>esc(get(t,id).name||'—'),app=id=>name('apps',id),client=id=>name('clients',id)
+const btn=(a,t,id='',cls='')=>`<button type="button" class="${cls}" data-a="${a}" data-id="${esc(id)}">${t}</button>`
+const pill=(v,c='')=>`<span class="pill ${c}">${esc(v)}</span>`
+const identity=a=>`<div class="app"><div class="badge c${data.apps.indexOf(a)%4}">${icon([6,1,1,2][data.apps.indexOf(a)]??1)}</div><div><b>${esc(a.name)}</b><small>${esc(a.owner)} · Android</small></div></div>`
+const latest=a=>data.releases.filter(r=>r.app===a.id&&r.live).sort((a,b)=>b.code-a.code)[0]||a
+const status=l=>l.paused?'Paused':l.expiry&&l.expiry<day()?'Expired':'Active'
+const notice=s=>{$('#toast').textContent=s;clearTimeout(notice.t);notice.t=setTimeout(()=>$('#toast').textContent='',3800)}
+async function api(url,obj){
+ const res=await fetch(url,obj?{method:'POST',headers:{'X-UAS':'1'},body:obj instanceof File?obj:JSON.stringify(obj)}:{})
+ const r=await res.json();if(!res.ok){if(res.status===401&&url!='/login')login();throw Error(r.error)}return r
+}
+function login(){
+ $('dialog').close();document.body.className='login';$('article').innerHTML=`<form id="login"><div class="card"><div class="logo">U</div><h1>UAS Admin Panel</h1><p>Urban and Architect Solution</p><label>Administrator password<input type="password" autocomplete="current-password" required></label><p id="err"></p><button class="primary">Sign in →</button></div></form>`
+ $('#login').onsubmit=async e=>{e.preventDefault();try{await api('/login',{password:$('#login input').value});await load()}catch(x){$('#err').textContent=x.message}}
+}
+async function load(){try{if(!demo)data=await api('/state');document.body.className='';render()}catch(x){if(!$('#login'))notice(x.message)}}
+function table(title,heads,rows,empty){
+ return `<section class="card"><div class="cardhead"><h2>${title} · ${rows.length}</h2><input placeholder="Search records…" class="search"></div><div class="box"><table><thead><tr>${heads.split('|').map(v=>'<th>'+v+'</th>').join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')}</tbody></table><div class="empty" ${rows.length?'hidden':''}>${rows.length?'No matching records':empty||'No records yet'}</div></div></section>`
+}
+const labels=['','Add app','Add client','New license','Connect device','Upload APK','Record payment',''],actions=['','app','client','license','invite','upload','payment','']
+function render(){
+ document.body.classList.remove('show')
+ const {apps,clients,licenses,devices,releases,payments,logs}=data
+ $('nav').innerHTML=pages.map((t,i)=>btn('go',icon(i)+t,i,i===page?'active':'')).join('')
+ $('#crumb').textContent=pages[page];$('#mode').textContent=demo?'Preview only':'Admin connected';$('#exit').textContent=demo?'Reset preview':'Sign out'
+ let title=['App overview','Applications','Clients','Service licenses','Connected devices','Release center','Payments','Activity log'][page]
+ let sub=['Manage your Android apps, clients and updates.','Package identities and signing certificates.','Manage internal teams and customer accounts.','Set service dates and device limits.','Issue single-use invitations and review check-ins.','Upload, verify and publish signed Android updates.','Manual receipts in Bangladeshi taka.','Changes made through this panel.'][page]
+ let head=`<div class="title"><div><h1>${title}</h1><p>${sub}</p></div><div class="actions">${page===7||page===6?btn('export','Export JSON'):''}${page===0?btn('go','View devices',4)+btn('upload',icon(5)+' Upload APK','','primary'):labels[page]?btn(actions[page],'+ '+labels[page],'','primary'):''}</div></div>`
+ const connected=devices.filter(x=>x.seen&&!x.revoked)
+ let html=''
+ if(!page){
+ html='<div class="cards">'+[['Applications',apps.length,1],['Active licenses',licenses.filter(l=>status(l)==='Active').length,3],['Linked devices',connected.length,4],['Total received',cash(payments.reduce((n,x)=>n+(x.void?0:x.amount),0)),6]].map(([l,n,i],j)=>btn('go',`<div class="between">${l}<div class="icon c${j}">${icon(i)}</div></div><strong>${n}</strong>`,i,'stat')).join('')+'</div>'
+ html+=`<div class="split"><section class="card"><div class="cardhead"><h2>App portfolio</h2>${btn('go','View all →',1,'link')}</div>${apps.slice(0,6).map(a=>`<div class="entry between">${identity(a)}<div class="row">${pill('v'+latest(a).version,latest(a)===a?'':'green')}${btn('details','Details',a.id,'link')}</div></div>`).join('')}</section>
+ <section class="card"><div class="cardhead"><h2>Update workflow</h2>${pill(releases.filter(r=>r.live).length+' live','green')}</div><div class="steps">${[['Assign a license','Choose the client, app and service period.',3],['Connect a device','Share a private one-time invitation.',4],['Publish an update','Verified builds appear at the next check.',5]].map(([t,s,i],j)=>`<div class="row"><div class="icon c${j}">${j+1}</div><div>${btn('go',t+' →',i,'link')}<small>${s}</small></div></div>`).join('')}</div></section></div>`
+ const due=licenses.filter(l=>l.expiry&&!l.paused&&Date.parse(l.expiry)-Date.parse(day())<=30*86400000).sort((a,b)=>a.expiry.localeCompare(b.expiry))
+ html+='<section class="card"><div class="cardhead"><h2>Renewals due within 30 days</h2>'+btn('go','All licenses →',3,'link')+'</div>'+(due.map(l=>`<div class="entry between">${client(l.client)} · ${app(l.app)} ${pill(l.expiry,'amber')}${btn('license','Renew',l.id)}</div>`).join('')||'<div class="empty">No outstanding renewals</div>')+'</section>'
+ }
+ if(page===1)html=table('Apps','Application|Package|Latest build|Actions',apps.map(a=>[identity(a),esc(a.id),'v'+esc(latest(a).version),btn('details','Details',a.id)+' '+btn('upload','Upload',a.id)]))
+ if(page===2)html=table('Accounts','Name|Contact|Licenses|Actions',clients.map(c=>[esc(c.name),esc(c.contact),licenses.filter(l=>l.client===c.id).length,btn('client','Edit',c.id)+' '+btn('licenseFor','License',c.id)]))
+ if(page===3)html='<div class="hint">Pausing a license stops update access only. Installed apps and client data remain available.</div>'+table('Licenses','Client / app|Plan|Valid until|Devices|Status|Actions',licenses.map(l=>[client(l.client)+'<small>'+app(l.app)+' · '+l.id.slice(0,8)+'</small>',esc(l.plan),esc(l.expiry||'No expiry'),connected.filter(d=>d.license===l.id).length+' / '+l.limit,pill(status(l),status(l)==='Active'?'green':'amber'),btn('license','Edit / renew',l.id)+' '+btn('pause',l.paused?'Resume':'Pause',l.id)+' '+btn('invite','Pair',l.id)]),'Create a license for one client and one app.')
+ if(page===4)html=table('Devices','Device|Client / app|Build|Last check|Status|Actions',devices.map(d=>{let l=get('licenses',d.license);return [esc(d.name),client(l.client)+'<small>'+app(l.app)+'</small>',d.code||'—',d.seen?new Date(d.seen).toLocaleString():'—',pill(d.revoked?'Revoked':d.seen?'Linked':d.until<Date.now()?'Expired':'Invited',d.seen&&!d.revoked?'green':''),d.revoked?'—':btn('revoke','Revoke',d.id,'danger')]}),'Connect an app using a one-time invitation.')
+ if(page===5)html='<div class="hint">Publish the highest version code for the intended audience. Devices check periodically. Installation requires user approval.</div>'+table('Releases','Build|Audience|Release notes|State|Actions',releases.map(r=>[app(r.app)+'<small>v'+esc(r.version)+' · '+r.code+'</small>',r.target?client(r.target):'All linked clients', '<small>'+esc(r.notes)+'</small>',pill(r.live?'Published':'Draft',r.live?'green':''),btn(r.live?'withdraw':'publish',r.live?'Withdraw':'Publish',r.id)]),'No APK published yet. Upload a signed build to start.')
+ if(page===6)html=table('Receipts','Client|Date|Amount|Method|Reference|Actions',payments.map(p=>[client(p.client),p.date,cash(p.amount),esc(p.method),esc(p.ref),p.void?pill('Voided'):btn('void','Void',p.id,'danger')]))
+ if(page===7)html=table('Events','Action|Local time',logs.map(l=>[esc(l.msg),new Date(l.time).toLocaleString()]))
+ $('article').innerHTML=head+(demo?'<div class="hint">Interactive preview · Changes are temporary. Use sample data only. No live uploads or notifications.</div>':'')+html
+ if($('.search'))$('.search').oninput=e=>{let n=0;document.querySelectorAll('tbody tr').forEach(t=>{t.hidden=!t.textContent.toLowerCase().includes(e.target.value.toLowerCase());if(!t.hidden)n++});$('.empty').hidden=!!n}
+}
+
+const field=(k,l,v='',type='text',req=true)=>`<label>${l}<input name="${k}" type="${type}" value="${esc(v)}" ${req?'required':''} ${type==='number'?'min=1 step=1':''}></label>`
+const sel=(k,l,rows,v='',optional=false)=>`<label>${l}<select name="${k}" ${optional?'':'required'}>${rows.map(x=>`<option value="${esc(x.id)}" ${x.id===v?'selected':''}>${esc(x.name)}</option>`).join('')}</select></label>`
+function modal(t,body,save,cb){
+ const d=$('dialog');d.innerHTML=`<form><h2>${esc(t)}</h2>${body}<p id="err"></p><div class="actions">${btn('close',save?'Cancel':'Close')}${save?'<button class="primary">'+save+'</button>':''}</div></form>`
+ if(!d.open)d.showModal()
+ d.querySelector('form').onsubmit=async e=>{e.preventDefault();const button=d.querySelector('.primary');if(!button||button.disabled)return;button.disabled=true;try{await cb(Object.fromEntries(new FormData(e.target)))}catch(x){$('#err').textContent=x.message}finally{button.disabled=false}}
+}
+function preview(b){
+ const {action:a,id}=b,item={...b,id:id||Math.random().toString(36).slice(2)}
+ if(a==='client'||a==='license'){let list=data[a+'s'];if(id)Object.assign(get(a+'s',id),b);else list.push(item)}
+ if(a==='app')data.apps.push({...item,id:b.pkg})
+ if(a==='payment')data.payments.push({...item,amount:+b.amount})
+ if(a==='pause'){let l=get('licenses',id);l.paused=!l.paused}
+ if(a==='invite')data.devices.push({...item,until:Date.now()+86400000})
+ if(a==='revoke')get('devices',id).revoked=true
+ if(a==='void')get('payments',id).void=true
+ data.logs.unshift({time:new Date().toISOString(),msg:'Preview · '+a});return {}
+}
+function act(a,id=''){
+ const {apps,clients,licenses}=data
+ if(a==='go'){page=+id;render();window.scrollTo(0,0);return}
+ if(a==='close')return $('dialog').close()
+ if(a==='export'){let el=document.createElement('a');el.href=URL.createObjectURL(new Blob([JSON.stringify(page===6?data.payments:data.logs,null,2)],{type:'application/json'}));el.download=pages[page]+'.json';el.click();setTimeout(()=>URL.revokeObjectURL(el.href),5000);return}
+ if(a==='details'){let x=get('apps',id);return modal(x.name,`<p>${esc(x.id)} · baseline v${esc(x.version)} (${x.code})</p><label>Signing certificate · SHA-256<textarea readonly>${esc(x.cert)}</textarea></label>${btn('upload','Upload new version',id)}`)}
+ const forClient=a==='licenseFor'?id:''
+ if(forClient){a='license';id=''}
+ let fields='',title='',save='Save'
+ if(a==='app'){title='Register application';fields=field('name','App name')+field('pkg','Android package ID')+sel('owner','Type',['Internal','Client'].map(name=>({name,id:name})))+field('version','Current version')+field('code','Current version code',1,'number')+field('cert','Signing certificate SHA-256 (64 hex digits)')}
+ if(a==='client'){const x=get('clients',id);title=id?'Edit client':'New client';fields=field('name','Organization',x.name)+field('contact','Contact',x.contact,'text',false)}
+ if(a==='license'){let x=get('licenses',id);title=id?'Edit or renew':'New license';fields=(id?'<p>'+client(x.client)+' · '+app(x.app)+'</p>':sel('client','Client',clients,forClient)+sel('app','Application',apps))+field('plan','Plan name',x.plan||'Update service')+field('expiry','Valid through · Dhaka time (blank for lifetime)',x.expiry,'date',false)+field('limit','Device limit',x.limit||1,'number')}
+ if(a==='payment'){title='Record payment';fields=sel('client','Client',clients)+field('date','Received on',day(),'date')+field('amount','Amount · whole BDT','','number')+sel('method','Method',['Cash','Bank','bKash','Nagad','Rocket','Other'].map(name=>({name,id:name})))+field('ref','Unique receipt / transaction ID')}
+ if(a==='invite'){if(!licenses.length)return modal('Create a license first',btn('license','New license'));title='Connect a device';save='Create invitation';fields=sel('license','Service license',licenses.map(l=>({id:l.id,name:get('clients',l.client).name+' / '+get('apps',l.app).name+' · '+l.id.slice(0,8)})),id)+field('name','Device label')+'<p>Share the one-time pairing text privately. Valid for 24 hours.</p>'}
+ if(a==='upload'){title='Upload signed APK';save='Verify & save draft';fields=sel('app','Application',apps,id)+sel('target','Audience',[{id:'',name:'All linked clients'},...clients],'',true)+'<label>Release notes<textarea name="notes" required maxlength="600"></textarea></label><label>Android build · up to 100 MB<input name="apk" type="file" accept=".apk" required></label><p>Package, build number and signing certificate will be checked before publishing.</p>';if(demo)fields='<p>Uploads require the running server.</p>'+fields.replace('type="file"','type="file" disabled')}
+ if(!title){title={publish:'Publish this release?',withdraw:'Withdraw this release?',pause:'Change update access?',revoke:'Disconnect device?',void:'Void this payment?'}[a];save='Confirm';fields='<p>Activity is recorded. No installed data is removed.</p>'}
+ modal(title,fields,save,async values=>{
+ if(demo&&a==='upload')throw Error('Live server required')
+ let b={...values,action:a,id}
+ const r=demo?preview(b):a==='upload'?await api('/upload?'+new URLSearchParams({app:b.app,target:b.target,notes:b.notes}),b.apk):await api('/manage',b)
+ $('dialog').close();if(a==='upload')page=5;else if(a==='invite')page=4;else if(actions.includes(a))page=actions.indexOf(a)
+ await load()
+ if(r.invite)modal('One-time invitation','<p>Copy now. Only the recipient should receive this code.</p><textarea id="code" readonly>'+esc(r.invite)+'</textarea>'+btn('copy','Copy'))
+ else notice(demo?'Preview updated':'Saved')
+ })
+}
+document.onclick=e=>{let b=e.target.closest('[data-a]');if(b){if(b.dataset.a==='copy')return navigator.clipboard.writeText($('#code').value).then(()=>b.textContent='Copied').catch(()=>$('#code').select());act(b.dataset.a,b.dataset.id)}else if(!e.target.closest('aside,#menu'))document.body.classList.remove('show')}
+$('#menu').onclick=()=>document.body.classList.toggle('show')
+$('#exit').onclick=async()=>{if(demo){data=initial();page=0;return load()}await api('/logout',{});data=initial();page=0;login()}
+$('#refresh').onclick=load
+load()
+

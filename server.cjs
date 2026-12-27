@@ -1,0 +1,152 @@
+const http=require('node:http'), fs=require('node:fs'),crypto=require('node:crypto'),{DatabaseSync}=require('node:sqlite'),{execFile}=require('node:child_process'),run=require('node:util').promisify(execFile)
+const env=process.env, root=env.DATA||'./data', origin=env.ORIGIN||env.RENDER_EXTERNAL_URL||'http://127.0.0.1:8080', local=origin.startsWith('http://127.0.0.1:'),admin=env.ADMIN_PASSWORD||''
+if(admin.length<16||(!local&&!origin.startsWith('https://'))||new URL(origin).origin!==origin)throw Error('Set ADMIN_PASSWORD (16+ characters) and ORIGIN (HTTPS, no trailing slash)')
+process.umask(0o077);fs.mkdirSync(root,{recursive:true})
+if(env.RENDER&&!env.DATABASE_URL)throw Error('Persistent database required')
+const pool=env.DATABASE_URL?new(require('pg').Pool)({connectionString:env.DATABASE_URL,max:4}):null
+pool?.on('error',()=>console.error('Database disconnected'))
+const db=pool?null:new DatabaseSync(root+'/panel.sqlite')
+db?.exec('CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, body TEXT)')
+let revision=0,state=JSON.parse(db?.prepare('SELECT body FROM state WHERE id=1').get()?.body||'null')||(env.CATALOG_JSON?JSON.parse(env.CATALOG_JSON):require('./public/catalog.js')())
+const token=()=>crypto.randomBytes(24).toString('hex'),hash=x=>crypto.createHash('sha256').update(x).digest('hex'),sessions=new Map(),tickets=new Map()
+let tries=[],uploading=false
+const check=(ok,msg='Invalid input',status=400)=>{if(!ok)throw Object.assign(Error(msg),{status})}
+const str=(v,n=100)=>{check(typeof v==='string'&&v.trim().length&&v.length<=n);return v.trim()}
+const num=v=>{check(Number.isSafeInteger(+v)&&+v>0&&+v<=1e9);return +v}
+const date=v=>{check(/^\d{4}-\d\d-\d\d$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v);return v}
+async function refresh(){
+ if(pool){
+ const {rows:[row]}=await pool.query('SELECT rev,body FROM uas_panel WHERE id=1')
+ if(row.rev>=revision){state=row.body;revision=row.rev}
+ }
+}
+async function save(s,msg,data){
+ if(pool){
+ const rev=revision
+ const c=await pool.connect()
+ try{
+ await c.query('BEGIN')
+ if(msg)s.logs.unshift({time:new Date().toISOString(),msg})
+ const result=await c.query('UPDATE uas_panel SET rev=rev+1,body=$1 WHERE id=1 AND rev=$2',[JSON.stringify(s),rev])
+ check(result.rowCount===1,'Concurrent change. Refresh and retry.',409)
+ if(data)await c.query('INSERT INTO uas_files VALUES($1,$2)',[s.releases[0].id,data])
+ await c.query('COMMIT')
+ if(revision<=rev){revision=rev+1;state=s}
+ return
+ }catch(e){await c.query('ROLLBACK');throw e}finally{c.release()}
+ }
+
+ if(msg)s.logs.unshift({time:new Date().toISOString(),msg})
+ db.prepare('INSERT OR REPLACE INTO state VALUES(1,?)').run(JSON.stringify(s));state=s
+}
+function active(s,app,group){return s.releases.filter(r=>r.app===app&&r.live&&(!r.target||r.target===group)).sort((a,b)=>b.code-a.code)[0]}
+async function parse(req,limit){
+ let a=[],len=0;for await(const c of req){len+=c.length;check(len<=limit,'File too large',413);a.push(c)}
+ return Buffer.concat(a)
+}
+function find(list,id){let row=list.find(x=>x.id===id);check(row,'Record not found',404);return row}
+function enabled(l){return !l.paused&&(!l.expiry||Date.now()<Date.parse(l.expiry+'T18:00:00Z'))}
+async function handle(q,r){
+ const u=new URL(q.url,origin),p=u.pathname,post=q.method==='POST',id=token()
+ r.setHeader('Cache-Control','no-store');r.setHeader('X-Content-Type-Options','nosniff');r.setHeader('Referrer-Policy','no-referrer')
+ r.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+ const send=x=>{r.setHeader('Content-Type','application/json');r.end(JSON.stringify(x))}
+ if(!post&&['/','/app.js','/catalog.js','/style.css'].includes(p)){
+ r.setHeader('Content-Type',(p==='/'?'text/html':p.endsWith('.js')?'text/javascript':'text/css')+'; charset=utf-8');return r.end(fs.readFileSync('public'+(p==='/'?'/index.html':p)))}
+ if(p==='/health'){if(pool)await pool.query('SELECT 1');return send({ok:true})}
+ if(p.startsWith('/download/')){
+ const t=tickets.get(p.split('/')[2]);check(t&&t.until>Date.now(),'Link expired. Check again in the app.',403)
+ await refresh();const d=find(state.devices,t.device),l=find(state.licenses,d.license),rel=find(state.releases,t.release)
+ check(!d.revoked&&enabled(l)&&rel.live,'Unavailable',403)
+ if(pool){
+ const {rows:[file]}=await pool.query('SELECT apk FROM uas_files WHERE id=$1',[rel.id])
+ check(file&&hash(file.apk)===rel.sha,'File unavailable',503)
+ r.writeHead(200,{'Content-Type':'application/vnd.android.package-archive','Content-Length':file.apk.length,'Content-Disposition':'attachment; filename="'+rel.app+'-'+rel.code+'.apk"'})
+ return r.end(file.apk)}
+ const path=root+'/'+rel.id+'.apk'
+ r.writeHead(200,{'Content-Type':'application/vnd.android.package-archive','Content-Length':fs.statSync(path).size,'Content-Disposition':'attachment; filename="'+rel.app+'-'+rel.code+'.apk"'})
+ return fs.createReadStream(path).pipe(r)}
+ const mobile=p==='/device'
+ if(post&&!mobile)check(q.headers.origin===origin&&q.headers['x-uas']==='1','Origin rejected',403)
+ const sid=q.headers.cookie?.match(/(?:^|; )uas=([a-f0-9]+)/)?.[1]
+ if(p!=='/login'&&!mobile)check(sessions.get(sid)>Date.now(),'Sign in required',401)
+ if(p==='/state'||p==='/upload')await refresh();if(p==='/state'&&!post)return send({...state,devices:state.devices.map(({secret,invite,...rest})=>rest)})
+ check(post)
+ if(p==='/upload'){
+ check(!uploading,'Another upload is in progress');uploading=true
+ const file=root+'/'+id+'.apk'
+ try{
+ const a=find(state.apps,u.searchParams.get('app')),notes=str(u.searchParams.get('notes'),600),target=u.searchParams.get('target')||''
+ if(target)find(state.clients,target)
+ const data=await parse(q,100*1024*1024);fs.writeFileSync(file,data)
+ const inspect=async(bin,args)=>(await run(bin,args,{timeout:45000,maxBuffer:5000000})).stdout
+ const proof=await inspect(env.APKSIGNER||'apksigner',['verify','--print-certs',file])
+ const meta=await inspect(env.AAPT||'aapt',['dump','badging',file])
+ const m=meta.match(/^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'/m)
+ check(m&&m[1]===a.id,'APK package mismatch')
+ check(proof.match(/Signer #1 certificate SHA-256 digest: (\w+)/)?.[1]===a.cert&&!proof.includes('Signer #2'),'Signing certificate mismatch')
+ check(+m[2]>a.code&&!state.releases.some(x=>x.app===a.id&&x.code===+m[2]),'Use a new, higher version code')
+ const s=structuredClone(state);s.releases.unshift({id,app:a.id,version:m[3],code:+m[2],notes,target,live:false,sha:hash(data),size:data.length})
+ await save(s,'Verified draft · '+a.name+' '+m[3],data);if(pool)fs.rmSync(file,{force:true});return send({ok:true})
+ }catch(e){if(!state.releases.some(x=>x.id===id))fs.rmSync(file,{force:true});if(e.status>=400&&e.status<=599)throw e;check(false,'Cannot verify APK. Check signature, format and server tools.')}finally{uploading=false}
+ }
+ let b;try{b=JSON.parse((await parse(q,16000)).toString())}catch{check(false,'Invalid request')}
+ if(p==='/login'){
+ tries=tries.filter(t=>t>Date.now()-60000);check(tries.length<10,'Wait one minute',429)
+ tries.push(Date.now());check(crypto.timingSafeEqual(Buffer.from(hash(str(b.password,512))),Buffer.from(hash(admin))),'Incorrect password',401)
+ sessions.set(id,Date.now()+8*3600000);r.setHeader('Set-Cookie','uas='+id+'; HttpOnly; SameSite=Strict; Path=/'+(local?'':'; Secure'));return send({ok:true})}
+ if(p==='/logout'){sessions.delete(sid);return send({ok:true})}
+ await refresh();const s=structuredClone(state)
+ if(mobile){
+ const secret=hash(str(b.key)),d=s.devices.find(x=>x.invite===secret||x.secret===secret)
+ check(d&&!d.revoked&&(!d.invite||d.until>Date.now()),'Invalid or expired connection',403)
+ const l=find(s.licenses,d.license),a=find(s.apps,l.app);check(a.id===b.app,'Wrong app')
+ let key,log
+ if(d.invite){key=token();d.secret=hash(key);delete d.invite;log='Connected · '+d.name}
+ d.seen=new Date().toISOString();d.code=num(b.code);await save(s,log)
+ const rel=active(s,a.id,l.client),out={key,app:a.id,name:a.name,service:enabled(l)?'Active':l.paused?'Paused':'Expired',expiry:l.expiry}
+ if(enabled(l)&&rel&&rel.code>d.code){
+ tickets.set(id,{device:d.id,release:rel.id,until:Date.now()+900000})
+ Object.assign(out,{version:rel.version,code:rel.code,notes:rel.notes,url:origin+'/download/'+id})}
+ return send(out)}
+ check(p==='/manage')
+ let msg='',extra={}
+ switch(b.action){
+ case 'app':{
+ const pkg=str(b.pkg);check(/^[A-Za-z]\w*(\.\w+)+$/.test(pkg)&&!s.apps.some(a=>a.id===pkg),'Invalid or duplicate package')
+ const cert=str(b.cert).toLowerCase();check(/^[0-9a-f]{64}$/.test(cert),'Enter certificate SHA-256')
+ s.apps.push({id:pkg,cert,name:str(b.name),version:str(b.version),code:num(b.code),owner:b.owner==='Internal'?'Internal':'Client'});msg='Registered · '+pkg;break}
+ case 'client':{
+ const c={id:b.id?find(s.clients,b.id).id:id,name:str(b.name),contact:String(b.contact||'').slice(0,130)}
+ if(b.id)Object.assign(find(s.clients,b.id),c);else s.clients.push(c);msg='Saved client · '+c.name;break}
+ case 'license':{
+ const l=b.id?find(s.licenses,b.id):{id,app:find(s.apps,b.app).id,client:find(s.clients,b.client).id}
+ l.plan=str(b.plan);l.expiry=b.expiry?date(b.expiry):'';l.limit=num(b.limit)
+ check(l.limit>=s.devices.filter(x=>x.license===l.id&&!x.revoked&&(x.secret||x.until>Date.now())).length,'Revoke extra devices first')
+ if(!b.id)s.licenses.push(l);msg='Saved service · '+l.plan+' · '+find(s.clients,l.client).name;break}
+ case 'pause':{let l=find(s.licenses,b.id);l.paused=!l.paused;msg=(l.paused?'Paused':'Resumed')+' · '+l.id.slice(0,8);break}
+ case 'invite':{
+ const l=find(s.licenses,b.license);check(enabled(l),'Service not active')
+ check(s.devices.filter(d=>d.license===l.id&&!d.revoked&&(d.secret||d.until>Date.now())).length<l.limit,'Device limit reached')
+ const code=token();s.devices.push({id,name:str(b.name),license:l.id,invite:hash(code),until:Date.now()+86400000})
+ extra.invite=origin+'|'+l.app+'|'+code;msg='Issued invitation · '+b.name;break}
+ case 'revoke':{const d=find(s.devices,b.id);d.revoked=true;msg='Disconnected · '+d.name;break}
+ case 'payment':{let c=find(s.clients,b.client);let ref=str(b.ref);check(!s.payments.some(x=>!x.void&&x.ref===ref),'Duplicate reference')
+ s.payments.unshift({id,client:c.id,date:date(b.date),amount:num(b.amount),method:str(b.method),ref});msg='Recorded BDT '+b.amount+' · '+c.name;break}
+ case 'void':{let pay=find(s.payments,b.id);pay.void=true;msg='Voided · '+pay.ref;break}
+ case 'publish':case 'withdraw':{
+ const rel=find(s.releases,b.id);rel.live=b.action==='publish';msg=(rel.live?'Published':'Withdrew')+' · '+rel.app+' '+rel.version;break}
+ default:check(false)
+ }
+ await save(s,msg);send({ok:true,...extra})
+}
+setInterval(()=>{for(let [k,v] of tickets)if(v.until<Date.now())tickets.delete(k);for(let [k,v]of sessions)if(v<Date.now())sessions.delete(k)},60000).unref()
+async function start(){
+ if(pool){
+ await pool.query('CREATE TABLE IF NOT EXISTS uas_panel(id int PRIMARY KEY, rev int,body jsonb); CREATE TABLE IF NOT EXISTS uas_files(id text PRIMARY KEY, apk bytea)')
+ await pool.query('INSERT INTO uas_panel VALUES(1,0,$1) ON CONFLICT DO NOTHING',[JSON.stringify(state)])
+ await refresh()
+ }
+ http.createServer((q,r)=>handle(q,r).catch(e=>{if(r.headersSent)return r.destroy();r.writeHead(e.status||500,{'Content-Type':'application/json'});r.end(JSON.stringify({error:e.status?e.message:'Server error'}))})).listen(+env.PORT||8080,local?'127.0.0.1':'0.0.0.0')
+}
+start().catch(e=>{console.error('Startup failed',e.code);process.exit(1)})
