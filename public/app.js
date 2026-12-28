@@ -15,35 +15,38 @@ async function api(url,obj){
  const res=await fetch(url,obj?{method:'POST',headers:{'X-UAS':'1'},body:obj instanceof File?obj:JSON.stringify(obj)}:{})
  const r=await res.json();if(!res.ok){if(res.status===401&&url!='/login')login();throw Error(r.error)}return r
 }
-function login(){
+async function login(){
  $('dialog').close()
  document.body.className='login'
- $('article').innerHTML=`<form id="login"><div class="card"><div class="logo">U</div><h1>UAS Admin Panel</h1>
- <p>Password + Passkey</p><label>Admin password · 8+ characters<input type="password" autocomplete="current-password" required></label>
- <div id="setup" hidden><p>প্রথমবার আপনার ফোনে পাসকি তৈরি করতে Render → Environment থেকে PASSKEY_SETUP_CODE কপি করুন।</p><label>Setup code<input type="password" autocomplete="off"></label></div>
- <p>ফিঙ্গারপ্রিন্ট বা ডিভাইসের স্ক্রিন লক দিয়ে যাচাই করুন।</p><p id="err" role="alert"></p><button class="primary">Continue →</button></div></form>`
- $('#login').onsubmit=async e=>{
-  e.preventDefault()
-  const btn=$('#login button'),err=$('#err'),setup=$('#setup input')
-  btn.disabled=true
-  err.textContent=''
-  try{
-   if(!window.PublicKeyCredential||!window.SimpleWebAuthnBrowser)throw Error('UAS C.P 1.2 এবং Android System WebView আপডেট করুন।')
-   const result=await api('/login',{password:$('#login input').value,setup:setup.value.trim()})
-   if(result.setupRequired){
-    $('#setup').hidden=false
-    setup.required=true
-    btn.textContent='Create passkey'
-    setup.focus()
-    return
-   }
-   const {startRegistration,startAuthentication}=window.SimpleWebAuthnBrowser
-   const response=await (result.register?startRegistration:startAuthentication)({optionsJSON:result.options})
-   await api('/verify',{flow:result.flow,response})
-   await load()
-  }catch(x){err.textContent=x.name==='NotAllowedError'?'যাচাই শেষ হয়নি। আবার চেষ্টা করুন।':x.message}
-  finally{btn.disabled=false}
+ $('article').innerHTML='<form id="login"><div class="card">লোড হচ্ছে…</div></form>'
+ let config
+ try{config=await api('/pin-status',{})}catch(e){$('#login .card').textContent=e.message;return}
+ const pin=(label,name)=>`<label>${label}<input type="password" name="${name}" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required></label>`
+ function draw(reset=false,msg=''){
+  const first=config.first&&!reset
+  const title=reset?'Forgot PIN':first?'Set admin PIN':'UAS Admin Panel'
+  const fields=reset?`<p>আপনার সংরক্ষিত রিকভারি কোড দিন।</p>${config.emailReady?'<button type="button" id="sendmail">Gmail-এ কোড পাঠান</button>':'<p>ইমেইল পাঠানোর সংযোগ চালু নেই।</p>'}<label>Recovery code<input name="code" autocomplete="one-time-code" required></label>`:first?'<p>একবার বর্তমান পাসওয়ার্ড দিয়ে পিন তৈরি করুন।</p><label>Admin password<input type="password" name="password" autocomplete="current-password" required></label>':pin('৬ সংখ্যার পিন','password')
+  $('#login').innerHTML=`<div class="card"><div class="logo">U</div><h1>${title}</h1>${fields}${reset||first?pin('নতুন পিন · ৬ সংখ্যা','newPin')+pin('আবার লিখুন','confirm'):''}<p id="err" role="status"></p><button class="primary">${reset?'Reset PIN':first?'Save PIN':'Sign in →'}</button> <button type="button" id="toggle">${reset?'Back':'Forgot PIN?'}</button></div>`
+  const err=$('#err')
+  err.textContent=msg
+  $('#toggle').onclick=()=>draw(!reset)
+  if($('#sendmail'))$('#sendmail').onclick=async e=>{
+   e.target.disabled=true
+   try{await api('/forgot',{});err.textContent='Gmail দেখুন। কোডটি ১০ মিনিট চলবে।'}catch(x){err.textContent=x.message;e.target.disabled=false}
+  }
+  $('#login').onsubmit=async e=>{
+   e.preventDefault()
+   const b=Object.fromEntries(new FormData(e.target))
+   if(b.newPin!==b.confirm){err.textContent='দুইবার একই পিন লিখুন।';return}
+   const btn=$('#login .primary');btn.disabled=true
+   try{
+    await api(reset?'/reset':'/login',b)
+    if(reset){config.first=false;draw(false,'পিন পরিবর্তন হয়েছে। নতুন পিন দিন।')}
+    else await load()
+   }catch(x){err.textContent=x.message}finally{btn.disabled=false}
+  }
  }
+ draw()
 }
 async function load(){try{if(!demo)data=await api('/state');document.body.className='';render()}catch(x){if(!$('#login'))notice(x.message)}}
 function table(title,heads,rows,empty){

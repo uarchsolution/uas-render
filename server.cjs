@@ -9,7 +9,7 @@ const db=pool?null:new DatabaseSync(root+'/panel.sqlite')
 db?.exec('CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, body TEXT)')
 let revision=0,state=JSON.parse(db?.prepare('SELECT body FROM state WHERE id=1').get()?.body||'null')||(env.CATALOG_JSON?JSON.parse(env.CATALOG_JSON):require('./public/catalog.js')())
 const token=()=>crypto.randomBytes(24).toString('hex'),hash=x=>crypto.createHash('sha256').update(x).digest('hex'),sessions=new Map(),tickets=new Map()
-let tries=[],uploading=false
+let uploading=false
 const check=(ok,msg='Invalid input',status=400)=>{if(!ok)throw Object.assign(Error(msg),{status})}
 const str=(v,n=100)=>{check(typeof v==='string'&&v.trim().length&&v.length<=n);return v.trim()}
 const num=v=>{check(Number.isSafeInteger(+v)&&+v>0&&+v<=1e9);return +v}
@@ -52,13 +52,8 @@ async function handle(q,r){
  r.setHeader('Cache-Control','no-store');r.setHeader('X-Content-Type-Options','nosniff');r.setHeader('Referrer-Policy','no-referrer')
  r.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
  const send=x=>{r.setHeader('Content-Type','application/json');r.end(JSON.stringify(x))}
- if(!post&&['/','/app.js','/passkey.js','/catalog.js','/style.css'].includes(p)){
+ if(!post&&['/','/app.js','/catalog.js','/style.css'].includes(p)){
  r.setHeader('Content-Type',(p==='/'?'text/html':p.endsWith('.js')?'text/javascript':'text/css')+'; charset=utf-8');return r.end(fs.readFileSync('public'+(p==='/'?'/index.html':p)))}
- if(!post&&p==='/.well-known/assetlinks.json')return send([{
-  relation:['delegate_permission/common.get_login_creds'],
-  target:{namespace:'android_app',package_name:'com.uarchsolution.uascp',
-   sha256_cert_fingerprints:['EC:0B:52:57:60:14:9E:E1:9B:E8:9A:C5:CE:5D:91:71:41:C0:4C:91:C3:04:43:F1:46:18:7B:DB:B5:13:39:56']}
- }])
  if(p==='/health'){if(pool)await pool.query('SELECT 1');return send({ok:true})}
  if(p.startsWith('/download/')){
  const t=tickets.get(p.split('/')[2]);check(t&&t.until>Date.now(),'Link expired. Check again in the app.',403)
@@ -75,7 +70,10 @@ async function handle(q,r){
  const mobile=p==='/device'
  if(post&&!mobile)check(q.headers.origin===origin&&q.headers['x-uas']==='1','Origin rejected',403)
  const sid=q.headers.cookie?.match(/(?:^|; )uas=([a-f0-9]+)/)?.[1]
- if(p!=='/login'&&p!=='/verify'&&!mobile)check(sessions.get(sid)>Date.now(),'Sign in required',401)
+ if(!['/login','/forgot','/reset','/pin-status'].includes(p)&&!mobile){
+  const session=sessions.get(sid)
+  check(session?.until>Date.now()&&await auth.active(session.version),'Sign in required',401)
+ }
  if(p==='/state'||p==='/upload')await refresh();if(p==='/state'&&!post)return send({...state,devices:state.devices.map(({secret,invite,...rest})=>rest)})
  check(post)
  if(p==='/upload'){
@@ -96,14 +94,13 @@ async function handle(q,r){
  await save(s,'Verified draft · '+a.name+' '+m[3],data);if(pool)fs.rmSync(file,{force:true});return send({ok:true})
  }catch(e){if(!state.releases.some(x=>x.id===id))fs.rmSync(file,{force:true});if(e.status>=400&&e.status<=599)throw e;check(false,'Cannot verify APK. Check signature, format and server tools.')}finally{uploading=false}
  }
- let b;try{b=JSON.parse((await parse(q,p==='/verify'?65536:16000)).toString())}catch{check(false,'Invalid request')}
+ let b;try{b=JSON.parse((await parse(q,16000)).toString())}catch{check(false,'Invalid request')}
+ if(p==='/pin-status')return send(await auth.status())
+ if(p==='/forgot')return send(await auth.send())
+ if(p==='/reset'){await auth.reset(b);sessions.clear();return send({ok:true})}
  if(p==='/login'){
- tries=tries.filter(t=>t>Date.now()-60000);check(tries.length<10,'Wait one minute',429)
- tries.push(Date.now())
- return send(await auth.login(b))}
- if(p==='/verify'){
- await auth.finish(b)
- sessions.set(id,Date.now()+8*3600000);r.setHeader('Set-Cookie','uas='+id+'; HttpOnly; SameSite=Strict; Path=/'+(local?'':'; Secure'));return send({ok:true})}
+ const {version}=await auth.login(b)
+ sessions.set(id,{version,until:Date.now()+8*3600000});r.setHeader('Set-Cookie','uas='+id+'; HttpOnly; SameSite=Strict; Path=/'+(local?'':'; Secure'));return send({ok:true})}
  if(p==='/logout'){sessions.delete(sid);return send({ok:true})}
  await refresh();const s=structuredClone(state)
  if(mobile){
@@ -149,7 +146,7 @@ async function handle(q,r){
  }
  await save(s,msg);send({ok:true,...extra})
 }
-setInterval(()=>{for(let [k,v] of tickets)if(v.until<Date.now())tickets.delete(k);for(let [k,v]of sessions)if(v<Date.now())sessions.delete(k)},60000).unref()
+setInterval(()=>{for(let [k,v] of tickets)if(v.until<Date.now())tickets.delete(k);for(let [k,v]of sessions)if(v.until<Date.now())sessions.delete(k)},60000).unref()
 async function start(){
  await auth.init()
  if(pool){
