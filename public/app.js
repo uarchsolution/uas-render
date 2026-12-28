@@ -16,8 +16,34 @@ async function api(url,obj){
  const r=await res.json();if(!res.ok){if(res.status===401&&url!='/login')login();throw Error(r.error)}return r
 }
 function login(){
- $('dialog').close();document.body.className='login';$('article').innerHTML=`<form id="login"><div class="card"><div class="logo">U</div><h1>UAS Admin Panel</h1><p>Urban and Architect Solution</p><label>Administrator password<input type="password" autocomplete="current-password" required></label><p id="err"></p><button class="primary">Sign in →</button></div></form>`
- $('#login').onsubmit=async e=>{e.preventDefault();try{await api('/login',{password:$('#login input').value});await load()}catch(x){$('#err').textContent=x.message}}
+ $('dialog').close()
+ document.body.className='login'
+ $('article').innerHTML=`<form id="login"><div class="card"><div class="logo">U</div><h1>UAS Admin Panel</h1>
+ <p>Password + Passkey</p><label>Admin password · 8+ characters<input type="password" autocomplete="current-password" required></label>
+ <div id="setup" hidden><p>প্রথমবার আপনার ফোনে পাসকি তৈরি করতে Render → Environment থেকে PASSKEY_SETUP_CODE কপি করুন।</p><label>Setup code<input type="password" autocomplete="off"></label></div>
+ <p>ফিঙ্গারপ্রিন্ট বা ডিভাইসের স্ক্রিন লক দিয়ে যাচাই করুন।</p><p id="err" role="alert"></p><button class="primary">Continue →</button></div></form>`
+ $('#login').onsubmit=async e=>{
+  e.preventDefault()
+  const btn=$('#login button'),err=$('#err'),setup=$('#setup input')
+  btn.disabled=true
+  err.textContent=''
+  try{
+   if(!window.PublicKeyCredential||!window.SimpleWebAuthnBrowser)throw Error('ফোনের Chrome ব্রাউজারে প্যানেল খুলুন।')
+   const result=await api('/login',{password:$('#login input').value,setup:setup.value.trim()})
+   if(result.setupRequired){
+    $('#setup').hidden=false
+    setup.required=true
+    btn.textContent='Create passkey'
+    setup.focus()
+    return
+   }
+   const {startRegistration,startAuthentication}=window.SimpleWebAuthnBrowser
+   const response=await (result.register?startRegistration:startAuthentication)({optionsJSON:result.options})
+   await api('/verify',{flow:result.flow,response})
+   await load()
+  }catch(x){err.textContent=x.name==='NotAllowedError'?'যাচাই শেষ হয়নি। আবার চেষ্টা করুন।':x.message}
+  finally{btn.disabled=false}
+ }
 }
 async function load(){try{if(!demo)data=await api('/state');document.body.className='';render()}catch(x){if(!$('#login'))notice(x.message)}}
 function table(title,heads,rows,empty){
@@ -101,4 +127,3 @@ $('#menu').onclick=()=>document.body.classList.toggle('show')
 $('#exit').onclick=async()=>{if(demo){data=initial();page=0;return load()}await api('/logout',{});data=initial();page=0;login()}
 $('#refresh').onclick=load
 load()
-

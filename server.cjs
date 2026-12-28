@@ -1,6 +1,6 @@
 const http=require('node:http'), fs=require('node:fs'),crypto=require('node:crypto'),{DatabaseSync}=require('node:sqlite'),{execFile}=require('node:child_process'),run=require('node:util').promisify(execFile)
 const env=process.env, root=env.DATA||'./data', origin=env.ORIGIN||env.RENDER_EXTERNAL_URL||'http://127.0.0.1:8080', local=origin.startsWith('http://127.0.0.1:'),admin=env.ADMIN_PASSWORD||''
-if(admin.length<16||(!local&&!origin.startsWith('https://'))||new URL(origin).origin!==origin)throw Error('Set ADMIN_PASSWORD (16+ characters) and ORIGIN (HTTPS, no trailing slash)')
+if((!local&&!origin.startsWith('https://'))||new URL(origin).origin!==origin)throw Error('Set ORIGIN (HTTPS, no trailing slash)')
 process.umask(0o077);fs.mkdirSync(root,{recursive:true})
 if(env.RENDER&&!env.DATABASE_URL)throw Error('Persistent database required')
 const pool=env.DATABASE_URL?new(require('pg').Pool)({connectionString:env.DATABASE_URL,max:4}):null
@@ -46,12 +46,13 @@ async function parse(req,limit){
 }
 function find(list,id){let row=list.find(x=>x.id===id);check(row,'Record not found',404);return row}
 function enabled(l){return !l.paused&&(!l.expiry||Date.now()<Date.parse(l.expiry+'T18:00:00Z'))}
+const auth=require('./auth.cjs')({origin,admin,pool,db,check,hash,token})
 async function handle(q,r){
  const u=new URL(q.url,origin),p=u.pathname,post=q.method==='POST',id=token()
  r.setHeader('Cache-Control','no-store');r.setHeader('X-Content-Type-Options','nosniff');r.setHeader('Referrer-Policy','no-referrer')
  r.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
  const send=x=>{r.setHeader('Content-Type','application/json');r.end(JSON.stringify(x))}
- if(!post&&['/','/app.js','/catalog.js','/style.css'].includes(p)){
+ if(!post&&['/','/app.js','/passkey.js','/catalog.js','/style.css'].includes(p)){
  r.setHeader('Content-Type',(p==='/'?'text/html':p.endsWith('.js')?'text/javascript':'text/css')+'; charset=utf-8');return r.end(fs.readFileSync('public'+(p==='/'?'/index.html':p)))}
  if(p==='/health'){if(pool)await pool.query('SELECT 1');return send({ok:true})}
  if(p.startsWith('/download/')){
@@ -69,7 +70,7 @@ async function handle(q,r){
  const mobile=p==='/device'
  if(post&&!mobile)check(q.headers.origin===origin&&q.headers['x-uas']==='1','Origin rejected',403)
  const sid=q.headers.cookie?.match(/(?:^|; )uas=([a-f0-9]+)/)?.[1]
- if(p!=='/login'&&!mobile)check(sessions.get(sid)>Date.now(),'Sign in required',401)
+ if(p!=='/login'&&p!=='/verify'&&!mobile)check(sessions.get(sid)>Date.now(),'Sign in required',401)
  if(p==='/state'||p==='/upload')await refresh();if(p==='/state'&&!post)return send({...state,devices:state.devices.map(({secret,invite,...rest})=>rest)})
  check(post)
  if(p==='/upload'){
@@ -90,10 +91,13 @@ async function handle(q,r){
  await save(s,'Verified draft · '+a.name+' '+m[3],data);if(pool)fs.rmSync(file,{force:true});return send({ok:true})
  }catch(e){if(!state.releases.some(x=>x.id===id))fs.rmSync(file,{force:true});if(e.status>=400&&e.status<=599)throw e;check(false,'Cannot verify APK. Check signature, format and server tools.')}finally{uploading=false}
  }
- let b;try{b=JSON.parse((await parse(q,16000)).toString())}catch{check(false,'Invalid request')}
+ let b;try{b=JSON.parse((await parse(q,p==='/verify'?65536:16000)).toString())}catch{check(false,'Invalid request')}
  if(p==='/login'){
  tries=tries.filter(t=>t>Date.now()-60000);check(tries.length<10,'Wait one minute',429)
- tries.push(Date.now());check(crypto.timingSafeEqual(Buffer.from(hash(str(b.password,512))),Buffer.from(hash(admin))),'Incorrect password',401)
+ tries.push(Date.now())
+ return send(await auth.login(b))}
+ if(p==='/verify'){
+ await auth.finish(b)
  sessions.set(id,Date.now()+8*3600000);r.setHeader('Set-Cookie','uas='+id+'; HttpOnly; SameSite=Strict; Path=/'+(local?'':'; Secure'));return send({ok:true})}
  if(p==='/logout'){sessions.delete(sid);return send({ok:true})}
  await refresh();const s=structuredClone(state)
@@ -142,6 +146,7 @@ async function handle(q,r){
 }
 setInterval(()=>{for(let [k,v] of tickets)if(v.until<Date.now())tickets.delete(k);for(let [k,v]of sessions)if(v<Date.now())sessions.delete(k)},60000).unref()
 async function start(){
+ await auth.init()
  if(pool){
  await pool.query('CREATE TABLE IF NOT EXISTS uas_panel(id int PRIMARY KEY, rev int,body jsonb); CREATE TABLE IF NOT EXISTS uas_files(id text PRIMARY KEY, apk bytea)')
  await pool.query('INSERT INTO uas_panel VALUES(1,0,$1) ON CONFLICT DO NOTHING',[JSON.stringify(state)])
