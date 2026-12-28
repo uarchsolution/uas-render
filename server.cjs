@@ -54,6 +54,11 @@ async function handle(q,r){
  const send=x=>{r.setHeader('Content-Type','application/json');r.end(JSON.stringify(x))}
  if(!post&&['/','/app.js','/passkey.js','/catalog.js','/style.css'].includes(p)){
  r.setHeader('Content-Type',(p==='/'?'text/html':p.endsWith('.js')?'text/javascript':'text/css')+'; charset=utf-8');return r.end(fs.readFileSync('public'+(p==='/'?'/index.html':p)))}
+ if(!post&&p==='/.well-known/assetlinks.json')return send([{
+  relation:['delegate_permission/common.get_login_creds'],
+  target:{namespace:'android_app',package_name:'com.uarchsolution.uascp',
+   sha256_cert_fingerprints:['EC:0B:52:57:60:14:9E:E1:9B:E8:9A:C5:CE:5D:91:71:41:C0:4C:91:C3:04:43:F1:46:18:7B:DB:B5:13:39:56']}
+ }])
  if(p==='/health'){if(pool)await pool.query('SELECT 1');return send({ok:true})}
  if(p.startsWith('/download/')){
  const t=tickets.get(p.split('/')[2]);check(t&&t.until>Date.now(),'Link expired. Check again in the app.',403)

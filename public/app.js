@@ -28,7 +28,7 @@ function login(){
   btn.disabled=true
   err.textContent=''
   try{
-   if(!window.PublicKeyCredential||!window.SimpleWebAuthnBrowser)throw Error('ফোনের Chrome ব্রাউজারে প্যানেল খুলুন।')
+   if(!window.PublicKeyCredential||!window.SimpleWebAuthnBrowser)throw Error('UAS C.P 1.2 এবং Android System WebView আপডেট করুন।')
    const result=await api('/login',{password:$('#login input').value,setup:setup.value.trim()})
    if(result.setupRequired){
     $('#setup').hidden=false

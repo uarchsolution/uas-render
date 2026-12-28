@@ -10,10 +10,10 @@ const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'})
 const {x,y}=publicKey.export({format:'jwk'})
 const cose=Buffer.concat([Buffer.from('a5010203262001215820','hex'),Buffer.from(x,'base64url'),Buffer.from('225820','hex'),Buffer.from(y,'base64url')])
 const sha=v=>createHash('sha256').update(v).digest()
-async function signin(){
+async function signin(android=false){
  const {flow,options}=await request('/login',{password})
  await request('/state',null,401)
- const client=Buffer.from(JSON.stringify({type:'webauthn.get',challenge:options.challenge,origin}))
+ const client=Buffer.from(JSON.stringify({type:'webauthn.get',challenge:options.challenge,origin:android?'android:apk-key-hash:7AtSV2AUnuGb6JrFzl2RcUHATJHDBEPxRhh727UTOVY':origin}))
  const auth=Buffer.concat([sha('127.0.0.1'),Buffer.from([5,0,0,0,0])])
  const signature=sign('sha256',Buffer.concat([auth,sha(client)]),privateKey)
  const response={type:'public-key',id,rawId:id,response:{clientDataJSON:client.toString('base64url'),authenticatorData:auth.toString('base64url'),signature:signature.toString('base64url')},clientExtensionResults:{}}
@@ -42,7 +42,10 @@ try{
  const db=new DatabaseSync(root+'/panel.sqlite')
  db.prepare('INSERT INTO uas_passkeys VALUES(?,?)').run(sha(setup).toString('hex'),JSON.stringify({id,publicKey:cose.toString('base64url'),counter:0}))
  db.close()
- await signin()
+ const [link]=await request('/.well-known/assetlinks.json')
+ assert.equal(link.target.package_name,'com.uarchsolution.uascp')
+ assert.equal(Buffer.from(link.target.sha256_cert_fingerprints[0].replaceAll(':',''),'hex').toString('base64url'),'7AtSV2AUnuGb6JrFzl2RcUHATJHDBEPxRhh727UTOVY')
+ await signin(true)
  const app=(await request('/state')).apps[0].id
  await request('/manage',{action:'license',app,client:'uas',limit:1,plan:'QA'})
  const license=(await request('/state')).licenses[0].id

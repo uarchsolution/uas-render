@@ -6,7 +6,7 @@ module.exports=function({origin,admin,pool,db,check,hash,token}){
  const epoch=hash(setup)
  const pending=new Map()
  const eq=(a,b)=>typeof a==='string'&&crypto.timingSafeEqual(Buffer.from(hash(a)),Buffer.from(hash(b)))
- const create='CREATE TABLE IF NOT EXISTS uas_passkeys(epoch TEXT PRIMARY KEY, credential TEXT NOT NULL)'
+ const create='CREATE TABLE IF NOT EXISTS uas_passkeys(epoch TEXT PRIMARY KEY, credential TEXT NOT NULL); CREATE TABLE IF NOT EXISTS uas_enrollment_attempts(epoch TEXT PRIMARY KEY, attempts INTEGER NOT NULL)'
  async function init(){if(pool)await pool.query(create);else db.exec(create)}
  async function read(){
   const row=pool?(await pool.query('SELECT credential FROM uas_passkeys WHERE epoch=$1',[epoch])).rows[0]:db.prepare('SELECT credential FROM uas_passkeys WHERE epoch=?').get(epoch)
@@ -26,9 +26,15 @@ module.exports=function({origin,admin,pool,db,check,hash,token}){
  async function login(b){
   check([...admin.trim()].length>=8,'Render এ ADMIN_PASSWORD অন্তত ৮ অক্ষরের করুন।',503)
   check(eq(b?.password,admin),'Incorrect password',401)
-  check(setup.length>=32,'Set PASSKEY_SETUP_CODE in Render (32+ characters)',503)
+  const pin=/^[0-9]{6}$/.test(setup)
+  check(setup.length>=32||pin,'Render এ PASSKEY_SETUP_CODE হিসেবে ৬টি ইংরেজি সংখ্যা বা ৩২+ অক্ষরের কোড রাখুন।',503)
   const key=await read()
   if(!key&&!b.setup)return {setupRequired:true}
+  if(!key&&pin){
+   const sql='INSERT INTO uas_enrollment_attempts VALUES($1,1) ON CONFLICT(epoch) DO UPDATE SET attempts=uas_enrollment_attempts.attempts+1 RETURNING attempts'
+   const count=pool?(await pool.query(sql,[epoch])).rows[0].attempts:db.prepare(sql.replace('$1','?')).get(epoch).attempts
+   check(count<=5,'৫ বার চেষ্টা শেষ। Render থেকে নতুন সেটআপ কোড দিন।',429)
+  }
   if(!key)check(eq(b.setup,setup),'Invalid setup code',401)
   for(const [id,row] of pending)if(row.until<Date.now())pending.delete(id)
   const options=key?await web.generateAuthenticationOptions({rpID,userVerification:'required',allowCredentials:[{id:key.id}],timeout:120000}):
@@ -42,7 +48,7 @@ module.exports=function({origin,admin,pool,db,check,hash,token}){
   pending.delete(b?.flow)
   check(row&&row.until>Date.now(),'Request expired. Try again.',403)
   const {key,challenge}=row
-  const args={response:b.response,expectedChallenge:challenge,expectedOrigin:origin,expectedRPID:rpID,requireUserVerification:true}
+  const args={response:b.response,expectedChallenge:challenge,expectedOrigin:[origin,'android:apk-key-hash:7AtSV2AUnuGb6JrFzl2RcUHATJHDBEPxRhh727UTOVY'],expectedRPID:rpID,requireUserVerification:true}
   let next
   try{
    if(key){
