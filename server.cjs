@@ -1,5 +1,5 @@
 const http=require('node:http'), fs=require('node:fs'),crypto=require('node:crypto'),{DatabaseSync}=require('node:sqlite'),{execFile}=require('node:child_process'),run=require('node:util').promisify(execFile)
-const env=process.env, root=env.DATA||'./data', origin=env.ORIGIN||env.RENDER_EXTERNAL_URL||'http://127.0.0.1:8080', local=origin.startsWith('http://127.0.0.1:'),admin=env.ADMIN_PASSWORD||''
+const env=process.env, root=env.DATA||'./data', origin=env.ORIGIN||env.RENDER_EXTERNAL_URL||'http://127.0.0.1:8080', local=origin.startsWith('http://127.0.0.1:')
 if((!local&&!origin.startsWith('https://'))||new URL(origin).origin!==origin)throw Error('Set ORIGIN (HTTPS, no trailing slash)')
 process.umask(0o077);fs.mkdirSync(root,{recursive:true})
 if(env.RENDER&&!env.DATABASE_URL)throw Error('Persistent database required')
@@ -8,7 +8,7 @@ pool?.on('error',()=>console.error('Database disconnected'))
 const db=pool?null:new DatabaseSync(root+'/panel.sqlite')
 db?.exec('CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, body TEXT)')
 let revision=0,state=JSON.parse(db?.prepare('SELECT body FROM state WHERE id=1').get()?.body||'null')||(env.CATALOG_JSON?JSON.parse(env.CATALOG_JSON):require('./public/catalog.js')())
-const token=()=>crypto.randomBytes(24).toString('hex'),hash=x=>crypto.createHash('sha256').update(x).digest('hex'),sessions=new Map(),tickets=new Map()
+const token=()=>crypto.randomBytes(24).toString('hex'),hash=x=>crypto.createHash('sha256').update(x).digest('hex'),tickets=new Map()
 let uploading=false
 const check=(ok,msg='Invalid input',status=400)=>{if(!ok)throw Object.assign(Error(msg),{status})}
 const str=(v,n=100)=>{check(typeof v==='string'&&v.trim().length&&v.length<=n);return v.trim()}
@@ -46,12 +46,18 @@ async function parse(req,limit){
 }
 function find(list,id){let row=list.find(x=>x.id===id);check(row,'Record not found',404);return row}
 function enabled(l){return !l.paused&&(!l.expiry||Date.now()<Date.parse(l.expiry+'T18:00:00Z'))}
-const auth=require('./auth.cjs')({origin,admin,pool,db,check,hash,token})
+const auth=require('./auth.cjs')({origin,pool,db,check,hash,token})
 async function handle(q,r){
  const u=new URL(q.url,origin),p=u.pathname,post=q.method==='POST',id=token()
  r.setHeader('Cache-Control','no-store');r.setHeader('X-Content-Type-Options','nosniff');r.setHeader('Referrer-Policy','no-referrer')
  r.setHeader('Content-Security-Policy',"default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
  const send=x=>{r.setHeader('Content-Type','application/json');r.end(JSON.stringify(x))}
+ if(!post&&p==='/.well-known/assetlinks.json')return send([{
+  relation:['delegate_permission/common.handle_all_urls'],
+  target:{namespace:'android_app',package_name:'com.uarchsolution.uascp',
+   sha256_cert_fingerprints:['EC:0B:52:57:60:14:9E:E1:9B:E8:9A:C5:CE:5D:91:71:41:C0:4C:91:C3:04:43:F1:46:18:7B:DB:B5:13:39:56']}
+ }])
+ if(!post&&p==='/activate'){r.setHeader('Content-Type','text/html; charset=utf-8');return r.end(fs.readFileSync('public/index.html'))}
  if(!post&&['/','/app.js','/catalog.js','/style.css'].includes(p)){
  r.setHeader('Content-Type',(p==='/'?'text/html':p.endsWith('.js')?'text/javascript':'text/css')+'; charset=utf-8');return r.end(fs.readFileSync('public'+(p==='/'?'/index.html':p)))}
  if(p==='/health'){if(pool)await pool.query('SELECT 1');return send({ok:true})}
@@ -70,10 +76,7 @@ async function handle(q,r){
  const mobile=p==='/device'
  if(post&&!mobile)check(q.headers.origin===origin&&q.headers['x-uas']==='1','Origin rejected',403)
  const sid=q.headers.cookie?.match(/(?:^|; )uas=([a-f0-9]+)/)?.[1]
- if(!['/login','/forgot','/reset','/pin-status'].includes(p)&&!mobile){
-  const session=sessions.get(sid)
-  check(session?.until>Date.now()&&await auth.active(session.version),'Sign in required',401)
- }
+ if(!(p==='/activate'&&post)&&!mobile)check(await auth.active(sid),'Sign in required',401)
  if(p==='/state'||p==='/upload')await refresh();if(p==='/state'&&!post)return send({...state,devices:state.devices.map(({secret,invite,...rest})=>rest)})
  check(post)
  if(p==='/upload'){
@@ -95,13 +98,17 @@ async function handle(q,r){
  }catch(e){if(!state.releases.some(x=>x.id===id))fs.rmSync(file,{force:true});if(e.status>=400&&e.status<=599)throw e;check(false,'Cannot verify APK. Check signature, format and server tools.')}finally{uploading=false}
  }
  let b;try{b=JSON.parse((await parse(q,16000)).toString())}catch{check(false,'Invalid request')}
- if(p==='/pin-status')return send(await auth.status())
- if(p==='/forgot')return send(await auth.send())
- if(p==='/reset'){await auth.reset(b);sessions.clear();return send({ok:true})}
- if(p==='/login'){
- const {version}=await auth.login(b)
- sessions.set(id,{version,until:Date.now()+8*3600000});r.setHeader('Set-Cookie','uas='+id+'; HttpOnly; SameSite=Strict; Path=/'+(local?'':'; Secure'));return send({ok:true})}
- if(p==='/logout'){sessions.delete(sid);return send({ok:true})}
+ const cookie='; HttpOnly; SameSite=Strict; Path=/'+(local?'':'; Secure')
+ if(p==='/activate'){
+  await auth.activate(b?.code,id)
+  r.setHeader('Set-Cookie','uas='+id+'; Max-Age='+auth.ttl+cookie)
+  return send({ok:true})
+ }
+ if(p==='/logout'){
+  await auth.logout(sid,b?.all===true)
+  r.setHeader('Set-Cookie','uas=; Max-Age=0'+cookie)
+  return send({ok:true})
+ }
  await refresh();const s=structuredClone(state)
  if(mobile){
  const secret=hash(str(b.key)),d=s.devices.find(x=>x.invite===secret||x.secret===secret)
@@ -146,7 +153,7 @@ async function handle(q,r){
  }
  await save(s,msg);send({ok:true,...extra})
 }
-setInterval(()=>{for(let [k,v] of tickets)if(v.until<Date.now())tickets.delete(k);for(let [k,v]of sessions)if(v.until<Date.now())sessions.delete(k)},60000).unref()
+setInterval(()=>{for(let [k,v] of tickets)if(v.until<Date.now())tickets.delete(k);},60000).unref()
 async function start(){
  await auth.init()
  if(pool){

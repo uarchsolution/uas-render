@@ -15,38 +15,63 @@ async function api(url,obj){
  const res=await fetch(url,obj?{method:'POST',headers:{'X-UAS':'1'},body:obj instanceof File?obj:JSON.stringify(obj)}:{})
  const r=await res.json();if(!res.ok){if(res.status===401&&url!='/login')login();throw Error(r.error)}return r
 }
+const grant=location.pathname==='/activate'&&/^#[a-f0-9]{64}$/.test(location.hash)?location.hash.slice(1):''
+if(location.pathname==='/activate')history.replaceState(null,'','/')
+const inApp=navigator.userAgent.includes('UASCP/1.4')
+let started=false
 async function login(){
  $('dialog').close()
  document.body.className='login'
- $('article').innerHTML='<form id="login"><div class="card">লোড হচ্ছে…</div></form>'
- let config
- try{config=await api('/pin-status',{})}catch(e){$('#login .card').textContent=e.message;return}
- const pin=(label,name)=>`<label>${label}<input type="password" name="${name}" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required></label>`
- function draw(reset=false,msg=''){
-  const first=config.first&&!reset
-  const title=reset?'Forgot PIN':first?'Set admin PIN':'UAS Admin Panel'
-  const fields=reset?`<p>আপনার সংরক্ষিত রিকভারি কোড দিন।</p>${config.emailReady?'<button type="button" id="sendmail">Gmail-এ কোড পাঠান</button>':'<p>ইমেইল পাঠানোর সংযোগ চালু নেই।</p>'}<label>Recovery code<input name="code" autocomplete="one-time-code" required></label>`:first?'<p>একবার বর্তমান পাসওয়ার্ড দিয়ে পিন তৈরি করুন।</p><label>Admin password<input type="password" name="password" autocomplete="current-password" required></label>':pin('৬ সংখ্যার পিন','password')
-  $('#login').innerHTML=`<div class="card"><div class="logo">U</div><h1>${title}</h1>${fields}${reset||first?pin('নতুন পিন · ৬ সংখ্যা','newPin')+pin('আবার লিখুন','confirm'):''}<p id="err" role="status"></p><button class="primary">${reset?'Reset PIN':first?'Save PIN':'Sign in →'}</button> <button type="button" id="toggle">${reset?'Back':'Forgot PIN?'}</button></div>`
+ const offer=grant&&!started
+ $('article').innerHTML=`<form id="login"><div class="card"><div class="logo">U</div><h1>UAS C.P</h1>
+ <p>${offer?'নিজের ডিভাইসেই অনুমোদন দিন।':'শুধু প্রথমবার এই ডিভাইস অনুমোদন করুন।'}</p>
+ ${offer?'<button type="button" class="primary" id="approve">এই ডিভাইস অনুমোদন করুন</button>':''}
+ <p id="err" role="alert"></p>
+ <button type="button" class="primary" id="choose">Drive থেকে অনুমোদন</button>
+ <input type="file" id="recoveryfile" accept=".txt,text/plain" hidden>
+ <p>UAS-CP-Recovery.txt ফাইলটি বেছে নিন।</p>
+ <details><summary>প্রবেশে সমস্যা?</summary><p>ব্যক্তিগত Drive-এর UAS-CP-Recovery.txt থেকে অব্যবহৃত রিকভারি কোড অথবা অনুমোদনের লিংক পেস্ট করুন।</p>
+ <input type="password" aria-label="Recovery" autocomplete="off" required><button>প্রবেশ করুন</button></details></div></form>`
+ const approve=async value=>{
   const err=$('#err')
-  err.textContent=msg
-  $('#toggle').onclick=()=>draw(!reset)
-  if($('#sendmail'))$('#sendmail').onclick=async e=>{
-   e.target.disabled=true
-   try{await api('/forgot',{});err.textContent='Gmail দেখুন। কোডটি ১০ মিনিট চলবে।'}catch(x){err.textContent=x.message;e.target.disabled=false}
-  }
-  $('#login').onsubmit=async e=>{
-   e.preventDefault()
-   const b=Object.fromEntries(new FormData(e.target))
-   if(b.newPin!==b.confirm){err.textContent='দুইবার একই পিন লিখুন।';return}
-   const btn=$('#login .primary');btn.disabled=true
-   try{
-    await api(reset?'/reset':'/login',b)
-    if(reset){config.first=false;draw(false,'পিন পরিবর্তন হয়েছে। নতুন পিন দিন।')}
-    else await load()
-   }catch(x){err.textContent=x.message}finally{btn.disabled=false}
+  try{
+   const code=value.trim().split('#').pop()
+   await api('/activate',{code})
+   started=true
+   await load()
+  }catch(e){err.textContent=e.message}
+ }
+ $('#choose').onclick=()=>$('#recoveryfile').click()
+ $('#recoveryfile').onchange=async e=>{
+  const f=e.target.files[0],err=$('#err')
+  if(!f)return
+  e.target.value=''
+  try{
+   if(f.size>4096)throw Error('সঠিক ফাইল বেছে নিন।')
+   const content=await f.text()
+   if(!content.startsWith('UAS C.P • Private recovery codes'))throw Error('UAS-CP-Recovery.txt বেছে নিন।')
+   const codes=content.split('\n').map(x=>x.trim()).filter(x=>/^[a-f0-9]{32}$/.test(x))
+   for(const code of codes.slice(0,8)){
+    try{await api('/activate',{code})}catch(x){if(x.message.includes('আগেই'))continue;throw x}
+    started=true
+    return await load()
+   }
+   throw Error('অব্যবহৃত অনুমোদন পাওয়া যায়নি।')
+  }catch(x){err.textContent=x.message}
+ }
+ $('#login').onsubmit=e=>{e.preventDefault();approve($('#login input').value)}
+ if(offer){
+  $('#approve').onclick=()=>approve(grant)
+  if(inApp){$('#approve').disabled=true;await approve(grant);return}
+  if(/Android/i.test(navigator.userAgent)){
+   const app=document.createElement('a')
+   app.textContent='UAS C.P অ্যাপে খুলুন'
+   app.href='intent://'+location.host+'/activate#'+grant+'#Intent;scheme=https;package=com.uarchsolution.uascp;end'
+   app.style.cssText='display:block;margin:16px 0;font-size:18px;font-weight:bold'
+   $('#approve').before(app)
+   $('#approve').textContent='এই ব্রাউজারে খুলুন'
   }
  }
- draw()
 }
 async function load(){try{if(!demo)data=await api('/state');document.body.className='';render()}catch(x){if(!$('#login'))notice(x.message)}}
 function table(title,heads,rows,empty){
@@ -127,6 +152,6 @@ function act(a,id=''){
 }
 document.onclick=e=>{let b=e.target.closest('[data-a]');if(b){if(b.dataset.a==='copy')return navigator.clipboard.writeText($('#code').value).then(()=>b.textContent='Copied').catch(()=>$('#code').select());act(b.dataset.a,b.dataset.id)}else if(!e.target.closest('aside,#menu'))document.body.classList.remove('show')}
 $('#menu').onclick=()=>document.body.classList.toggle('show')
-$('#exit').onclick=async()=>{if(demo){data=initial();page=0;return load()}await api('/logout',{});data=initial();page=0;login()}
+$('#exit').onclick=async()=>{if(demo){data=initial();page=0;return load()}if(!confirm('Sign out করলে আবার অনুমোদন লাগবে। চালিয়ে যাবেন?'))return;await api('/logout',{});data=initial();page=0;login()}
 $('#refresh').onclick=load
 load()
