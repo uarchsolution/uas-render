@@ -9,6 +9,7 @@ const db=pool?null:new DatabaseSync(root+'/panel.sqlite')
 db?.exec('CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, body TEXT)')
 let revision=0,state=JSON.parse(db?.prepare('SELECT body FROM state WHERE id=1').get()?.body||'null')||(env.CATALOG_JSON?JSON.parse(env.CATALOG_JSON):require('./public/catalog.js')())
 const token=()=>crypto.randomBytes(24).toString('hex'),hash=x=>crypto.createHash('sha256').update(x).digest('hex'),tickets=new Map()
+const registry=Object.assign(Object.create(null),{"com.uas.billingstudi2": {"name": "UAS Invoice", "cert": "8059383e66e2c523cd35101b5caa517ac6dfeeb9e2b4ed4e3af2152a38b28bd9", "code": 46, "version": "4.6"}, "com.uas.dochainstudio": {"name": "UAS D.O Portal", "cert": "ca4f2186e27989f673877443723c9e6d0ab8ec07d17284d6fbfcfb9fafa044fc", "code": 40, "version": "1.6"}, "com.uas.asiinvoice": {"name": "ASI Group", "cert": "58a7dda8b893fd6befbd3dd1c43e164d7cf81c251d9992eeb3825fcda97d2ef7", "code": 17, "version": "1.16"}, "com.uarchsolution.desk": {"name": "UAS Office", "cert": "ac6b09628883df9b113663e7281830803f7218cd94803de43d082397ec628352", "code": 26, "version": "7.8"}, "com.uas.billingstudi2.managed": {"name": "UAS Invoice Managed", "cert": "ebebae5beb5893303a5d3dc0f6c5e4912ffabb87c16a6da1cae8a4533be97bbe", "code": 46, "version": "4.6"}, "com.uas.dochainstudio.managed": {"name": "UAS D.O Portal Managed", "cert": "7bdfba1b24aee3b733f418c68db5012256f1c9cf558208d6040e04182ae39bf8", "code": 40, "version": "1.6"}})
 let uploading=false
 const check=(ok,msg='Invalid input',status=400)=>{if(!ok)throw Object.assign(Error(msg),{status})}
 const str=(v,n=100)=>{check(typeof v==='string'&&v.trim().length&&v.length<=n);return v.trim()}
@@ -77,7 +78,7 @@ async function handle(q,r){
  if(post&&!mobile)check(q.headers.origin===origin&&q.headers['x-uas']==='1','Origin rejected',403)
  const sid=q.headers.cookie?.match(/(?:^|; )uas=([a-f0-9]+)/)?.[1]
  if(!(p==='/activate'&&post)&&!mobile)check(await auth.active(sid),'Sign in required',401)
- if(p==='/state'||p==='/upload')await refresh();if(p==='/state'&&!post)return send({...state,devices:state.devices.map(({secret,invite,...rest})=>rest)})
+ if(p==='/state'||p==='/upload')await refresh();if(p==='/state'&&!post)return send({...state,requests:(state.requests||[]).filter(x=>!x.denied&&x.time>Date.now()-604800000).map(({secret,...x})=>({...x,name:registry[x.app]?.name||x.app})),devices:state.devices.map(({secret,invite,...rest})=>rest)})
  check(post)
  if(p==='/upload'){
  check(!uploading,'Another upload is in progress');uploading=true
@@ -110,6 +111,25 @@ async function handle(q,r){
   return send({ok:true})
  }
  await refresh();const s=structuredClone(state)
+ if(mobile&&b?.enroll===true){
+  check(typeof b.key==='string'&&/^[0-9a-f]{64}$/.test(b.key))
+  const pkg=str(b.app),code=num(b.code),secret=hash(b.key)
+  const known=registry[pkg]||s.apps.find(a=>a.id===pkg)
+  check(known&&Object.hasOwn(known,'name')&&/^[a-zA-Z][\w.]+$/.test(pkg),'Unknown application',400)
+  const existing=s.devices.find(x=>x.secret===secret)
+  if(!existing){
+   const now=Date.now()
+   const queue=(s.requests||[]).filter(x=>x.time>now-7*86400000)
+   let row=queue.find(x=>x.secret===secret)
+   if(!row){
+    check(queue.length<500&&queue.filter(x=>x.time>now-60000).length<30,'Retry later',429)
+    row={id,app:pkg,secret,code,time:now,ref:token().slice(0,10).toUpperCase()}
+    queue.unshift(row);s.requests=queue;await save(s)
+   }
+   check(row.app===pkg)
+   return send({app:pkg,name:known.name,service:row.denied?'Denied':'Pending',ref:row.ref})
+  }
+ }
  if(mobile){
  const secret=hash(str(b.key)),d=s.devices.find(x=>x.invite===secret||x.secret===secret)
  check(d&&!d.revoked&&(!d.invite||d.until>Date.now()),'Invalid or expired connection',403)
@@ -117,7 +137,7 @@ async function handle(q,r){
  let key,log
  if(d.invite){key=token();d.secret=hash(key);delete d.invite;log='Connected · '+d.name}
  d.seen=new Date().toISOString();d.code=num(b.code);await save(s,log)
- const rel=active(s,a.id,l.client),out={key,app:a.id,name:a.name,service:enabled(l)?'Active':l.paused?'Paused':'Expired',expiry:l.expiry}
+ const rel=active(s,a.id,l.client),out={ref:d.ref,key,app:a.id,name:a.name,service:enabled(l)?'Active':l.paused?'Paused':'Expired',expiry:l.expiry}
  if(enabled(l)&&rel&&rel.code>d.code){
  tickets.set(id,{device:d.id,release:rel.id,until:Date.now()+900000})
  Object.assign(out,{version:rel.version,code:rel.code,notes:rel.notes,url:origin+'/download/'+id})}
@@ -125,6 +145,26 @@ async function handle(q,r){
  check(p==='/manage')
  let msg='',extra={}
  switch(b.action){
+ case 'acceptInstall':case 'denyInstall':{
+  const row=find(s.requests||[],b.id)
+  check(!row.denied&&row.time>Date.now()-7*86400000,'Registration expired')
+  if(b.action==='denyInstall'){row.denied=true;msg='Denied · '+row.ref;break}
+  const info=registry[row.app]
+  let a=s.apps.find(x=>x.id===row.app)
+  if(!a){check(info);a={...info,id:row.app,owner:'Client'};s.apps.push(a)}
+  check(!info||a.cert===info.cert,'Verify certificate in Applications')
+  const label=str(b.name),org=str(b.company)
+  const found=s.clients.filter(c=>c.name.trim().toLowerCase()===org.toLowerCase())
+  check(found.length<2,'Choose a unique client name')
+  const c=found[0]||{id:token(),name:org,contact:''}
+  if(!found.length)s.clients.push(c)
+  const expiry=b.expiry?date(b.expiry):''
+  const l={id:token(),app:a.id,client:c.id,plan:'Device license',limit:1,expiry,paused:false}
+  check(enabled(l),'Select a later date')
+  s.licenses.push(l)
+  s.devices.push({id,name:label,license:l.id,secret:row.secret,code:row.code,auto:true,ref:row.ref})
+  s.requests=s.requests.filter(x=>x.id!==row.id)
+  msg='Approved · '+row.ref+' · '+a.name;break}
  case 'app':{
  const pkg=str(b.pkg);check(/^[A-Za-z]\w*(\.\w+)+$/.test(pkg)&&!s.apps.some(a=>a.id===pkg),'Invalid or duplicate package')
  const cert=str(b.cert).toLowerCase();check(/^[0-9a-f]{64}$/.test(cert),'Enter certificate SHA-256')
@@ -164,3 +204,4 @@ async function start(){
  http.createServer((q,r)=>handle(q,r).catch(e=>{if(r.headersSent)return r.destroy();r.writeHead(e.status||500,{'Content-Type':'application/json'});r.end(JSON.stringify({error:e.status?e.message:'Server error'}))})).listen(+env.PORT||8080,local?'127.0.0.1':'0.0.0.0')
 }
 start().catch(e=>{console.error('Startup failed',e.code);process.exit(1)})
+
