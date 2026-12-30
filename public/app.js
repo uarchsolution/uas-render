@@ -92,6 +92,69 @@ function table(title,heads,rows,empty){
  return `<section class="card"><div class="cardhead"><h2>${title} · ${rows.length}</h2><input placeholder="Search records…" class="search"></div><div class="box"><table><thead><tr>${heads.split('|').map(v=>'<th>'+v+'</th>').join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')}</tbody></table><div class="empty" ${rows.length?'hidden':''}>${rows.length?'No matching records':empty||'No records yet'}</div></div></section>`
 }
 const labels=['','Add app','Add client','New license','Connect device','Upload APK','Record payment',''],actions=['','app','client','license','invite','upload','payment','']
+const ASI='com.uas.asiinvoice',ASI_CERT='58a7dda8b893fd6befbd3dd1c43e164d7cf81c251d9992eeb3825fcda97d2ef7'
+const asiClients=s=>s.clients.filter(c=>c.name.toLowerCase().replace(/[^a-z0-9]/g,'')==='asigroup')
+const asiSeats=l=>data.devices.filter(d=>d.license===l.id&&!d.revoked&&(d.seen||d.until>Date.now()))
+function asiCard(){
+ const records=data.licenses.filter(l=>l.app===ASI),a=data.apps.find(x=>x.id===ASI)
+ let body=''
+ if(a&&a.cert!==ASI_CERT)body='<p>সাইনিং সার্টিফিকেট মিলছে না। Applications থেকে নিবন্ধন যাচাই করুন।</p>'
+ else if(!records.length)body='<p style="margin:10px 0">প্রথমবার লাইসেন্স তৈরি করে ফোনের জন্য একবার ব্যবহারযোগ্য কোড নিন।</p>'+btn('asiSetup','ফোন সংযোগ শুরু করুন','','primary')
+ else for(const l of records){
+  const seats=asiSeats(l),s=status(l)
+  body+=`<div style="border-top:1px solid #e4e9f1;margin-top:14px;padding-top:12px">
+  <div class="between"><b>${client(l.client)}</b>${pill(({Active:'চালু',Paused:'স্থগিত',Expired:'মেয়াদ শেষ'})[s],s==='Active'?'green':'amber')}</div>
+  <p style="margin:6px 0 12px">মেয়াদ ${esc(l.expiry||'অনির্দিষ্ট')} · সংযুক্ত ${seats.filter(d=>d.seen).length} · অপেক্ষায় ${seats.filter(d=>!d.seen).length} · সীমা ${l.limit}</p>
+  <div class="actions">${s==='Expired'?'':btn('asiPause',l.paused?'আবার চালু করুন':'স্থগিত করুন',l.id,l.paused?'primary':'')}${btn('asiEdit','মেয়াদ ও সীমা',l.id)}${s==='Active'&&seats.length<l.limit?btn('asiInvite','ফোন যোগ করুন',l.id,'primary'):''}</div>
+  ${seats.map(d=>`<div class="between" style="border-top:1px solid #eee;margin-top:10px;padding-top:10px;flex-wrap:wrap;gap:6px"><div style="overflow-wrap:anywhere">${esc(d.name)}<small>${!d.seen?'কোড পাঠানো বাকি থাকলে কপি করে দিন':(d.code>=18?'শেষ যাচাই · ':'পুরোনো বিল্ড · ')+new Date(d.seen).toLocaleString('bn-BD',{timeZone:'Asia/Dhaka'})}</small></div>${btn('asiRevoke',d.seen?'সংযোগ সরান':'কোড বাতিল',d.id)}</div>`).join('')}</div>`
+ }
+ return `<section class="card" lang="bn" style="border-top:4px solid #4b42ca;margin-bottom:16px;padding:16px;overflow-wrap:anywhere"><div class="between"><h2>ASI Group</h2>${pill('v1.17+','green')}</div>${body}<p style="margin:14px 0 0;font-size:13px;line-height:1.55">স্থগিত করলে পরবর্তী যাচাইয়ে নতুন বিল ও সম্পাদনা বন্ধ হবে। অফলাইনে সর্বোচ্চ ৭২ ঘণ্টা চলতে পারে। পুরোনো বিল দেখা ও ব্যাকআপ চালু থাকবে।</p></section>`
+}
+const asiPost=(action,args)=>api('/manage',{action,...args})
+function asiAction(a,id){
+ if(demo)return notice('লাইভ প্যানেলে সাইন ইন করুন')
+ const l=get('licenses',id)
+ const inputs=x=>field('expiry','শেষ তারিখ · ফাঁকা রাখলে অনির্দিষ্ট',x.expiry,'date',false)+field('limit','ফোনের সর্বোচ্চ সংখ্যা',x.limit||1,'number')
+ const phone=field('name','ফোনের নাম','ASI Phone')
+ const setup=a==='asiSetup',invite=a==='asiInvite',revoke=a==='asiRevoke',pause=a==='asiPause'
+ const d=get('devices',id)
+ const title=setup?'ASI Group · প্রথম সংযোগ':invite?'নতুন ফোন':revoke?'সংযোগ বাতিল করবেন?':pause?(l.paused?'লাইসেন্স চালু করবেন?':'লাইসেন্স স্থগিত করবেন?'):'মেয়াদ ও ফোনের সীমা'
+ const body=setup?'<p>ASI Group নিবন্ধন ও লাইসেন্স তৈরি হবে।</p>'+inputs({})+phone:invite?phone:revoke?'<p>'+esc(d.name)+' পুনরায় যোগ করতে নতুন কোড লাগবে।</p>':pause?'<p>'+client(l.client)+' · '+(l.paused?'মেয়াদ থাকলে পরবর্তী যাচাইয়ে বিলিং চালু হবে।':'পরবর্তী যাচাইয়ে নতুন বিল সংরক্ষণ ও সম্পাদনা বন্ধ হবে।')+'</p>':inputs(l)
+ modal(title,body,setup||invite?'কোড তৈরি করুন':'নিশ্চিত করুন',async v=>{
+  if((setup||invite)&&!v.name.trim())throw Error('ফোনের নাম লিখুন')
+  if(setup&&v.expiry&&v.expiry<day())throw Error('আজ বা পরের তারিখ বাছুন')
+  let state=await api('/state'),lid=id
+  if(setup){
+   if(state.licenses.some(x=>x.app===ASI))throw Error('লাইসেন্স আছে। প্যানেল রিফ্রেশ করুন।')
+   const app=state.apps.find(x=>x.id===ASI)
+   if(app&&app.cert!==ASI_CERT)throw Error('সার্টিফিকেট মিলছে না')
+   if(asiClients(state).length>1)throw Error('একাধিক ASI Group আছে। Licenses থেকে সঠিক ক্লায়েন্ট বাছুন।')
+   if(!app)await asiPost('app',{name:'ASI Group',pkg:ASI,owner:'Client',version:'1.17',code:18,cert:ASI_CERT})
+   if(!asiClients(state).length)await asiPost('client',{name:'ASI Group'})
+   state=await api('/state')
+   const matches=asiClients(state)
+   if(matches.length!==1||state.licenses.some(x=>x.app===ASI))throw Error('তথ্য বদলেছে। রিফ্রেশ করুন।')
+   await asiPost('license',{app:ASI,client:matches[0].id,plan:'Invoice',limit:v.limit,expiry:v.expiry})
+   const found=(await api('/state')).licenses.filter(x=>x.app===ASI&&x.client===matches[0].id)
+   if(found.length!==1)throw Error('লাইসেন্স যাচাই করে রিফ্রেশ করুন।')
+   lid=found[0].id
+  }
+  if(setup||invite){
+   const r=await asiPost('invite',{license:lid,name:v.name})
+   modal('ASI Group · ২৪ ঘণ্টার কোড','<p>ASI Group অ্যাপে Settings → License &amp; updates → Connect app খুলে পুরো কোডটি পেস্ট করুন। শুধু নির্ধারিত ফোনে দিন।</p><textarea id="code" readonly>'+esc(r.invite)+'</textarea>'+btn('copy','কোড কপি করুন'))
+   await load();return
+  }
+  if(revoke)await asiPost('revoke',{id})
+  else{
+   const fresh=state.licenses.find(x=>x.id===id&&x.app===ASI)
+   if(!fresh||!!fresh.paused!==!!l.paused||fresh.limit!==l.limit||fresh.expiry!==l.expiry)throw Error('তথ্য বদলেছে। রিফ্রেশ করুন।')
+   if(pause)await asiPost('pause',{id})
+   else await asiPost('license',{id,plan:l.plan,limit:v.limit,expiry:v.expiry})
+  }
+  $('dialog').close();await load();notice('সংরক্ষিত হয়েছে')
+ })
+}
+
 function render(){
  document.body.classList.remove('show')
  const {apps,clients,licenses,devices,releases,payments,logs}=data
@@ -111,12 +174,12 @@ function render(){
  }
  if(page===1)html=table('Apps','Application|Package|Latest build|Actions',apps.map(a=>[identity(a),esc(a.id),'v'+esc(latest(a).version),btn('details','Details',a.id)+' '+btn('upload','Upload',a.id)]))
  if(page===2)html=table('Accounts','Name|Contact|Licenses|Actions',clients.map(c=>[esc(c.name),esc(c.contact),licenses.filter(l=>l.client===c.id).length,btn('client','Edit',c.id)+' '+btn('licenseFor','License',c.id)]))
- if(page===3)html='<div class="hint">Pausing a license stops update access only. Installed apps and client data remain available.</div>'+table('Licenses','Client / app|Plan|Valid until|Devices|Status|Actions',licenses.map(l=>[client(l.client)+'<small>'+app(l.app)+' · '+l.id.slice(0,8)+'</small>',esc(l.plan),esc(l.expiry||'No expiry'),connected.filter(d=>d.license===l.id).length+' / '+l.limit,pill(status(l),status(l)==='Active'?'green':'amber'),btn('license','Edit / renew',l.id)+' '+btn('pause',l.paused?'Resume':'Pause',l.id)+' '+btn('invite','Pair',l.id)]),'Create a license for one client and one app.')
+ if(page===3)html='<div class="hint">Pause stops updates. ASI Group 1.17 also stops new billing and edits on sync. Saved invoices remain accessible.</div>'+table('Licenses','Client / app|Plan|Valid until|Devices|Status|Actions',licenses.map(l=>[client(l.client)+'<small>'+app(l.app)+' · '+l.id.slice(0,8)+'</small>',esc(l.plan),esc(l.expiry||'No expiry'),connected.filter(d=>d.license===l.id).length+' / '+l.limit,pill(status(l),status(l)==='Active'?'green':'amber'),btn('license','Edit / renew',l.id)+' '+btn('pause',l.paused?'Resume':'Pause',l.id)+' '+btn('invite','Pair',l.id)]),'Create a license for one client and one app.')
  if(page===4)html=table('Devices','Device|Client / app|Build|Last check|Status|Actions',devices.map(d=>{let l=get('licenses',d.license);return [esc(d.name),client(l.client)+'<small>'+app(l.app)+'</small>',d.code||'—',d.seen?new Date(d.seen).toLocaleString():'—',pill(d.revoked?'Revoked':d.seen?'Linked':d.until<Date.now()?'Expired':'Invited',d.seen&&!d.revoked?'green':''),d.revoked?'—':btn('revoke','Revoke',d.id,'danger')]}),'Connect an app using a one-time invitation.')
  if(page===5)html='<div class="hint">Publish the highest version code for the intended audience. Devices check periodically. Installation requires user approval.</div>'+table('Releases','Build|Audience|Release notes|State|Actions',releases.map(r=>[app(r.app)+'<small>v'+esc(r.version)+' · '+r.code+'</small>',r.target?client(r.target):'All linked clients', '<small>'+esc(r.notes)+'</small>',pill(r.live?'Published':'Draft',r.live?'green':''),btn(r.live?'withdraw':'publish',r.live?'Withdraw':'Publish',r.id)]),'No APK published yet. Upload a signed build to start.')
  if(page===6)html=table('Receipts','Client|Date|Amount|Method|Reference|Actions',payments.map(p=>[client(p.client),p.date,cash(p.amount),esc(p.method),esc(p.ref),p.void?pill('Voided'):btn('void','Void',p.id,'danger')]))
  if(page===7)html=table('Events','Action|Local time',logs.map(l=>[esc(l.msg),new Date(l.time).toLocaleString()]))
- $('article').innerHTML=head+(demo?'<div class="hint">Interactive preview · Changes are temporary. Use sample data only. No live uploads or notifications.</div>':'')+html
+ $('article').innerHTML=head+(page===0?asiCard():'')+(demo?'<div class="hint">Interactive preview · Changes are temporary. Use sample data only. No live uploads or notifications.</div>':'')+html
  if($('.search'))$('.search').oninput=e=>{let n=0;document.querySelectorAll('tbody tr').forEach(t=>{t.hidden=!t.textContent.toLowerCase().includes(e.target.value.toLowerCase());if(!t.hidden)n++});$('.empty').hidden=!!n}
 }
 
@@ -139,6 +202,7 @@ function preview(b){
  data.logs.unshift({time:new Date().toISOString(),msg:'Preview · '+a});return {}
 }
 function act(a,id=''){
+ if(a.startsWith('asi'))return asiAction(a,id)
  const {apps,clients,licenses}=data
  if(a==='go'){page=+id;render();window.scrollTo(0,0);return}
  if(a==='close')return $('dialog').close()
@@ -153,7 +217,7 @@ function act(a,id=''){
  if(a==='payment'){title='Record payment';fields=sel('client','Client',clients)+field('date','Received on',day(),'date')+field('amount','Amount · whole BDT','','number')+sel('method','Method',['Cash','Bank','bKash','Nagad','Rocket','Other'].map(name=>({name,id:name})))+field('ref','Unique receipt / transaction ID')}
  if(a==='invite'){if(!licenses.length)return modal('Create a license first',btn('license','New license'));title='Connect a device';save='Create invitation';fields=sel('license','Service license',licenses.map(l=>({id:l.id,name:get('clients',l.client).name+' / '+get('apps',l.app).name+' · '+l.id.slice(0,8)})),id)+field('name','Device label')+'<p>Share the one-time pairing text privately. Valid for 24 hours.</p>'}
  if(a==='upload'){title='Upload signed APK';save='Verify & save draft';fields=sel('app','Application',apps,id)+sel('target','Audience',[{id:'',name:'All linked clients'},...clients],'',true)+'<label>Release notes<textarea name="notes" required maxlength="600"></textarea></label><label>Android build · up to 100 MB<input name="apk" type="file" accept=".apk" required></label><p>Package, build number and signing certificate will be checked before publishing.</p>';if(demo)fields='<p>Uploads require the running server.</p>'+fields.replace('type="file"','type="file" disabled')}
- if(!title){title={publish:'Publish this release?',withdraw:'Withdraw this release?',pause:'Change update access?',revoke:'Disconnect device?',void:'Void this payment?'}[a];save='Confirm';fields='<p>Activity is recorded. No installed data is removed.</p>'}
+ if(!title){title={publish:'Publish this release?',withdraw:'Withdraw this release?',pause:'Change license status?',revoke:'Disconnect device?',void:'Void this payment?'}[a];save='Confirm';fields='<p>Activity is recorded. No installed data is removed.</p>'}
  modal(title,fields,save,async values=>{
  if(demo&&a==='upload')throw Error('Live server required')
  let b={...values,action:a,id}
@@ -164,7 +228,7 @@ function act(a,id=''){
  else notice(demo?'Preview updated':'Saved')
  })
 }
-document.onclick=e=>{let b=e.target.closest('[data-a]');if(b){if(b.dataset.a==='copy')return navigator.clipboard.writeText($('#code').value).then(()=>b.textContent='Copied').catch(()=>$('#code').select());act(b.dataset.a,b.dataset.id)}else if(!e.target.closest('aside,#menu'))document.body.classList.remove('show')}
+document.onclick=e=>{let b=e.target.closest('[data-a]');if(b){if(b.dataset.a==='copy')return navigator.clipboard?.writeText? navigator.clipboard.writeText($('#code').value).then(()=>b.textContent='Copied').catch(()=>$('#code').select()):$('#code').select();act(b.dataset.a,b.dataset.id)}else if(!e.target.closest('aside,#menu'))document.body.classList.remove('show')}
 $('#menu').onclick=()=>document.body.classList.toggle('show')
 $('#exit').onclick=async()=>{if(demo){data=initial();page=0;return load()}if(!confirm('Sign out করলে আবার অনুমোদন লাগবে। চালিয়ে যাবেন?'))return;await api('/logout',{});data=initial();page=0;login()}
 $('#refresh').onclick=load
