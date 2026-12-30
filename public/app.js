@@ -23,43 +23,57 @@ async function login(){
  $('dialog').close()
  document.body.className='login'
  const offer=grant&&!started
- $('article').innerHTML=`<form id="login"><div class="card"><div class="logo">U</div><h1>UAS C.P</h1>
- <p>${offer?'নিজের ডিভাইসেই অনুমোদন দিন।':'শুধু প্রথমবার এই ডিভাইস অনুমোদন করুন।'}</p>
- ${offer?'<button type="button" class="primary" id="approve">এই ডিভাইস অনুমোদন করুন</button>':''}
- <p id="err" role="alert"></p>
- <button type="button" class="primary" id="choose">Drive থেকে অনুমোদন</button>
+ $('article').innerHTML=`<form id="login" lang="bn" style="padding-top:5vh"><div class="card" style="padding:22px;border-top:4px solid #5546cd">
+ <div style="display:flex;align-items:center;gap:12px"><div class="logo">U</div><div><b style="font-size:20px">UAS C.P</b><div style="color:#575e76;font-size:12px">Administrator</div></div></div>
+ <h1 style="font-size:22px;margin:22px 0 6px">ডিভাইস অনুমোদন</h1>
+ <p style="font-size:14px;line-height:1.55">নিজের ফোনে অনুমোদন দিন। এই ব্রাউজারে সেশন সর্বোচ্চ ১৮০ দিন থাকবে।</p>
+ <p id="err" role="alert" style="line-height:1.5;margin:12px 0"></p>
+ ${offer?'<button type="button" class="primary" id="approve" style="width:100%;min-height:50px">এই ডিভাইস অনুমোদন করুন</button>':''}
+ <div id="options" style="margin-top:16px">
+ <button type="button" class="${offer?'':'primary'}" style="width:100%;min-height:48px" id="choose">অনুমোদন ফাইল বাছুন</button>
  <input type="file" id="recoveryfile" accept=".txt,text/plain" hidden>
- <p>UAS-CP-Recovery.txt ফাইলটি বেছে নিন।</p>
- <details><summary>প্রবেশে সমস্যা?</summary><p>ব্যক্তিগত Drive-এর UAS-CP-Recovery.txt থেকে অব্যবহৃত রিকভারি কোড অথবা অনুমোদনের লিংক পেস্ট করুন।</p>
- <input type="password" aria-label="Recovery" autocomplete="off" required><button>প্রবেশ করুন</button></details></div></form>`
+ <p style="font-size:13px;margin:8px 0 20px;line-height:1.55">Downloads থেকে UAS-Login.txt অথবা Drive থেকে UAS-CP-Recovery.txt বেছে নিন।</p>
+ <label for="key">অথবা লিংক বা কোড পেস্ট করুন</label>
+ <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" style="width:100%;font-size:16px;margin:7px 0" placeholder="অনুমোদনের লিংক বা কোড">
+ <button type="submit" style="width:100%;min-height:45px">প্রবেশ করুন</button></div></div></form>`
+ let pending=false
  const approve=async value=>{
-  const err=$('#err')
+  if(pending)return
+  const err=$('#err'),buttons=[...document.querySelectorAll('#login button')]
+  pending=true;buttons.forEach(b=>b.disabled=true);err.textContent='যাচাই হচ্ছে…'
   try{
-   const code=value.trim().split('#').pop()
-   await api('/activate',{code})
-   started=true
-   await load()
-  }catch(e){err.textContent=e.message}
+   const raw=value.trim()
+   if(/drive\.google\.com|docs\.google\.com/i.test(raw))throw Error('এটি Drive-এর শেয়ার লিংক। উপরের বাটন দিয়ে ফাইলটি বাছুন।')
+   const codes=[]
+   for(const line of raw.split(/\r?\n/)){
+    const v=line.trim(),prefix=location.origin+'/activate#'
+    const c=(v.startsWith(prefix)?v.slice(prefix.length):v).toLowerCase()
+    if(/^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(c))codes.push(c)
+   }
+   if(!codes.length)throw Error('কোড পাওয়া যায়নি। UAS-Login.txt ফাইলটি বাছুন অথবা এর পুরো লিংকটি পেস্ট করুন।')
+   for(const code of [...new Set(codes)].slice(0,8)){
+    try{await api('/activate',{code})}catch(x){if(x.message.includes('আগেই'))continue;throw x}
+    started=true
+    $('#key').value=''
+    err.textContent='অনুমোদিত। প্যানেল খুলছে…'
+    await load()
+    if($('#login')&&err.isConnected)err.textContent='অনুমোদন হয়েছে। প্যানেল লোড করতে পেজটি রিফ্রেশ করুন।'
+    return
+   }
+   throw Error('এই কোড ব্যবহার হয়েছে। আগের ব্রাউজারে প্যানেল খুলুন অথবা অন্য অব্যবহৃত কোড দিন।')
+  }catch(e){err.textContent=e instanceof TypeError?'সংযোগ হয়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।':e.message}
+  finally{pending=false;buttons.forEach(b=>b.disabled=false)}
  }
  $('#choose').onclick=()=>$('#recoveryfile').click()
  $('#recoveryfile').onchange=async e=>{
-  const f=e.target.files[0],err=$('#err')
+  const f=e.target.files[0];e.target.value=''
   if(!f)return
-  e.target.value=''
   try{
-   if(f.size>4096)throw Error('সঠিক ফাইল বেছে নিন।')
-   const content=await f.text()
-   if(!content.startsWith('UAS C.P • Private recovery codes'))throw Error('UAS-CP-Recovery.txt বেছে নিন।')
-   const codes=content.split('\n').map(x=>x.trim()).filter(x=>/^[a-f0-9]{32}$/.test(x))
-   for(const code of codes.slice(0,8)){
-    try{await api('/activate',{code})}catch(x){if(x.message.includes('আগেই'))continue;throw x}
-    started=true
-    return await load()
-   }
-   throw Error('অব্যবহৃত অনুমোদন পাওয়া যায়নি।')
-  }catch(x){err.textContent=x.message}
+   if(f.size>4096)throw Error()
+   await approve(await f.text())
+  }catch{$('#err').textContent='ফাইলটি পড়া যায়নি। Downloads থেকে সঠিক .txt ফাইলটি বাছুন।'}
  }
- $('#login').onsubmit=e=>{e.preventDefault();approve($('#login input').value)}
+ $('#login').onsubmit=e=>{e.preventDefault();approve($('#key').value)}
  if(offer){
   $('#approve').onclick=()=>approve(grant)
   if(inApp){$('#approve').disabled=true;await approve(grant);return}
@@ -155,3 +169,4 @@ $('#menu').onclick=()=>document.body.classList.toggle('show')
 $('#exit').onclick=async()=>{if(demo){data=initial();page=0;return load()}if(!confirm('Sign out করলে আবার অনুমোদন লাগবে। চালিয়ে যাবেন?'))return;await api('/logout',{});data=initial();page=0;login()}
 $('#refresh').onclick=load
 load()
+
