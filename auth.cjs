@@ -6,6 +6,8 @@ module.exports=function({pool,db,check,hash}){
  async function init(){
   const sql='CREATE TABLE IF NOT EXISTS uas_access(grant_hash TEXT PRIMARY KEY,session_hash TEXT UNIQUE,expires BIGINT NOT NULL)'
   if(pool)await pool.query(sql);else db.exec(sql)
+  const limits='CREATE TABLE IF NOT EXISTS uas_pin_limits(id TEXT PRIMARY KEY,tries INTEGER NOT NULL)'
+  if(pool)await pool.query(limits);else db.exec(limits)
  }
  async function activate(code,sid){
   check(typeof code==='string'&&/^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(code),'লিংকটি সঠিক নয়।',403)
@@ -32,6 +34,23 @@ module.exports=function({pool,db,check,hash}){
   if(pool)await pool.query('INSERT INTO uas_access VALUES($1,$2,$3)',args)
   else db.prepare('INSERT INTO uas_access VALUES(?,?,?)').run(...args)
  }
- return {init,ttl,activate,active,logout,signIn}
+ // First installation only. The existing device lock still protects returning owners.
+ async function claim(pin,setup,sid){
+  const crypto=require('crypto')
+  const [tag,proof,until]=String(env.UAS_SETUP||'').split('.')
+  check(/^[a-f0-9]{64}$/.test(tag)&&typeof setup==='string'&&hash(setup)===tag&&Number(until)>Date.now(),'Setup unavailable. Contact owner.',403)
+  check(typeof pin==='string'&&/^\d{6}$/.test(pin),'Enter six digits',400)
+  const lock=hash('owner:'+tag)
+  const query='INSERT INTO uas_pin_limits (id,tries) VALUES ('+(pool?'$1':'?')+',1) ON CONFLICT(id) DO UPDATE SET tries=uas_pin_limits.tries+1 WHERE uas_pin_limits.tries<10 RETURNING tries'
+  const row=pool?(await pool.query(query,[tag])).rows[0]:db.prepare(query).get(tag)
+  check(row,'Setup PIN locked',429)
+  const out=await require('util').promisify(crypto.scrypt)(pin,setup,32)
+  check(/^[a-f0-9]{64}$/.test(proof)&&crypto.timingSafeEqual(out,Buffer.from(proof,'hex')),'Incorrect setup PIN',403)
+  const args=[lock,hash(sid),Date.now()+ttl*1000]
+  const count=pool?(await pool.query('INSERT INTO uas_access VALUES($1,$2,$3) ON CONFLICT DO NOTHING',args)).rowCount:
+   db.prepare('INSERT OR IGNORE INTO uas_access VALUES(?,?,?)').run(...args).changes
+  check(count===1,'Already activated. Use the original phone.',403)
+ }
+ return {init,ttl,activate,active,logout,signIn,claim}
 }
 

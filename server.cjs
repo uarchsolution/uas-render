@@ -99,6 +99,12 @@ async function handle(q,r){
  const mobile=p==='/device'
  if(post&&!mobile)check(q.headers.origin===origin&&q.headers['x-uas']==='1','Origin rejected',403)
  const sid=q.headers.cookie?.match(/(?:^|; )uas=([a-f0-9]+)/)?.[1]
+ if(post&&p==='/owner-pin'&&!google.enabled){
+  let body;try{body=JSON.parse((await parse(q,1024)).toString())}catch{check(false,'Invalid request')}
+  await auth.claim(body?.pin,body?.setup,id)
+  r.setHeader('Set-Cookie','uas='+id+'; Max-Age='+auth.ttl+'; HttpOnly; SameSite=Strict; Path=/'+(local?'':'; Secure'))
+  return send({ok:true})
+ }
  if(post&&['/google/start','/google/verify','/google/finish'].includes(p)){
   let body;try{body=JSON.parse((await parse(q,16000)).toString())}catch{check(false,'Invalid request')}
   const result=await google.submit(p,body,id)
