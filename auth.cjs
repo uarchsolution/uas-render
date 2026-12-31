@@ -27,5 +27,11 @@ module.exports=function({pool,db,check,hash}){
   if(pool)await pool.query(sql+(all?'':' WHERE session_hash=$1'),all?[]:[hash(sid)])
   else db.prepare(sql+(all?'':' WHERE session_hash=?')).run(...(all?[]:[hash(sid)]))
  }
- return {init,ttl,activate,active,logout}
+ async function signIn(sid){
+  const args=[hash('google:'+sid),hash(sid),Date.now()+ttl*1000]
+  if(pool)await pool.query('INSERT INTO uas_access VALUES($1,$2,$3)',args)
+  else db.prepare('INSERT INTO uas_access VALUES(?,?,?)').run(...args)
+ }
+ return {init,ttl,activate,active,logout,signIn}
 }
+

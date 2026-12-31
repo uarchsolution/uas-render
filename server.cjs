@@ -48,6 +48,7 @@ async function parse(req,limit){
 function find(list,id){let row=list.find(x=>x.id===id);check(row,'Record not found',404);return row}
 function enabled(l){return !l.paused&&(!l.expiry||Date.now()<Date.parse(l.expiry+'T18:00:00Z'))}
 const auth=require('./auth.cjs')({origin,pool,db,check,hash,token})
+const google=require('./google.cjs')({env,token,hash,check,auth})
 const streams=new Set()
 function waiting(){return (state.requests||[]).filter(x=>!x.denied&&x.time>Date.now()-604800000)}
 function signal(){for(const r of streams)if(!r.destroyed)r.write('data: queue\n\n')}
@@ -70,6 +71,15 @@ async function handle(q,r){
   target:{namespace:'android_app',package_name:'com.uarchsolution.uascp',
    sha256_cert_fingerprints:['EC:0B:52:57:60:14:9E:E1:9B:E8:9A:C5:CE:5D:91:71:41:C0:4C:91:C3:04:43:F1:46:18:7B:DB:B5:13:39:56']}
  }])
+ if(!post&&p==='/auth-mode')return send({google:google.enabled})
+ if(!post&&['/owner','/signin','/owner.js','/brand.png'].includes(p)){
+  r.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-ancestors 'none'; base-uri 'none'")
+  r.setHeader('Cross-Origin-Opener-Policy','same-origin-allow-popups')
+  r.setHeader('Referrer-Policy','strict-origin-when-cross-origin')
+  const js=p==='/owner.js',image=p==='/brand.png'
+  r.setHeader('Content-Type',js?'text/javascript':image?'image/png':'text/html; charset=utf-8')
+  return r.end(fs.readFileSync('public'+(js||image?p:'/owner.html')))
+ }
  if(!post&&p==='/activate'){r.setHeader('Content-Type','text/html; charset=utf-8');return r.end(fs.readFileSync('public/index.html'))}
  if(!post&&['/','/app.js','/catalog.js','/style.css'].includes(p)){
  r.setHeader('Content-Type',(p==='/'?'text/html':p.endsWith('.js')?'text/javascript':'text/css')+'; charset=utf-8');return r.end(fs.readFileSync('public'+(p==='/'?'/index.html':p)))}
@@ -89,7 +99,13 @@ async function handle(q,r){
  const mobile=p==='/device'
  if(post&&!mobile)check(q.headers.origin===origin&&q.headers['x-uas']==='1','Origin rejected',403)
  const sid=q.headers.cookie?.match(/(?:^|; )uas=([a-f0-9]+)/)?.[1]
- if(!(p==='/activate'&&post)&&!mobile)check(await auth.active(sid),'Sign in required',401)
+ if(post&&['/google/start','/google/verify','/google/finish'].includes(p)){
+  let body;try{body=JSON.parse((await parse(q,16000)).toString())}catch{check(false,'Invalid request')}
+  const result=await google.submit(p,body,id)
+  if(result.ok)r.setHeader('Set-Cookie','uas='+id+'; Max-Age='+auth.ttl+'; HttpOnly; SameSite=Strict; Path=/'+(local?'':'; Secure'))
+  return send(result)
+ }
+ if(!(p==='/activate'&&post&&!google.enabled)&&!mobile)check(await auth.active(sid),'Sign in required',401)
  if(p==='/events'&&!post)return watch(r,sid)
  if(p==='/pending'&&!post){await refresh();const w=waiting();return send({count:w.length,latest:w[0]?.id||''})}
  if(p==='/state'||p==='/upload')await refresh();if(p==='/state'&&!post)return send({...state,requests:(state.requests||[]).filter(x=>!x.denied&&x.time>Date.now()-604800000).map(({secret,...x})=>({...x,name:registry[x.app]?.name||x.app})),devices:state.devices.map(({secret,invite,...rest})=>rest)})
@@ -115,6 +131,7 @@ async function handle(q,r){
  let b;try{b=JSON.parse((await parse(q,16000)).toString())}catch{check(false,'Invalid request')}
  const cookie='; HttpOnly; SameSite=Strict; Path=/'+(local?'':'; Secure')
  if(p==='/activate'){
+  check(!google.enabled,'Use Google sign-in',403)
   await auth.activate(b?.code,id)
   r.setHeader('Set-Cookie','uas='+id+'; Max-Age='+auth.ttl+cookie)
   return send({ok:true})
@@ -225,4 +242,5 @@ async function start(){
  http.createServer((q,r)=>handle(q,r).catch(e=>{if(r.headersSent)return r.destroy();r.writeHead(e.status||500,{'Content-Type':'application/json'});r.end(JSON.stringify({error:e.status?e.message:'Server error'}))})).listen(+env.PORT||8080,local?'127.0.0.1':'0.0.0.0')
 }
 start().catch(e=>{console.error('Startup failed',e.code);process.exit(1)})
+
 

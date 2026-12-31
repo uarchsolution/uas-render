@@ -20,6 +20,10 @@ if(location.pathname==='/activate')history.replaceState(null,'','/')
 const inApp=/UASCP\/(1\.4|2\.[01])/.test(navigator.userAgent)
 let started=false
 async function login(){
+ if(!demo){
+  try{if((await (await fetch('/auth-mode')).json()).google){location.replace('/owner');return}}
+  catch{notice('Please reconnect and refresh');return}
+ }
  $('dialog').close()
  stream?.close();stream=null;document.body.className='login'
  const offer=grant&&!started
@@ -345,4 +349,5 @@ $('#menu').onclick=()=>document.body.classList.toggle('show')
 $('#exit').onclick=async()=>{if(demo){data=initial();page=0;return load()}if(!confirm('Sign out করলে আবার অনুমোদন লাগবে। চালিয়ে যাবেন?'))return;await api('/logout',{});data=initial();page=0;login()}
 $('#refresh').onclick=load
 load()
+
 
