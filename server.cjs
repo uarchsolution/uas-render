@@ -48,6 +48,18 @@ async function parse(req,limit){
 function find(list,id){let row=list.find(x=>x.id===id);check(row,'Record not found',404);return row}
 function enabled(l){return !l.paused&&(!l.expiry||Date.now()<Date.parse(l.expiry+'T18:00:00Z'))}
 const auth=require('./auth.cjs')({origin,pool,db,check,hash,token})
+const streams=new Set()
+function waiting(){return (state.requests||[]).filter(x=>!x.denied&&x.time>Date.now()-604800000)}
+function signal(){for(const r of streams)if(!r.destroyed)r.write('data: queue\n\n')}
+function watch(r,sid){
+ check(streams.size<80,'Too many sessions',429)
+ r.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'})
+ r.write('retry: 8000\n\n')
+ streams.add(r)
+ const heartbeat=setInterval(async()=>{try{if(!await auth.active(sid))return r.end();r.write(': online\n\n')}catch{r.end()}},22000)
+ r.on('close',()=>{clearInterval(heartbeat);streams.delete(r)})
+}
+
 async function handle(q,r){
  const u=new URL(q.url,origin),p=u.pathname,post=q.method==='POST',id=token()
  r.setHeader('Cache-Control','no-store');r.setHeader('X-Content-Type-Options','nosniff');r.setHeader('Referrer-Policy','no-referrer')
@@ -78,6 +90,8 @@ async function handle(q,r){
  if(post&&!mobile)check(q.headers.origin===origin&&q.headers['x-uas']==='1','Origin rejected',403)
  const sid=q.headers.cookie?.match(/(?:^|; )uas=([a-f0-9]+)/)?.[1]
  if(!(p==='/activate'&&post)&&!mobile)check(await auth.active(sid),'Sign in required',401)
+ if(p==='/events'&&!post)return watch(r,sid)
+ if(p==='/pending'&&!post){await refresh();const w=waiting();return send({count:w.length,latest:w[0]?.id||''})}
  if(p==='/state'||p==='/upload')await refresh();if(p==='/state'&&!post)return send({...state,requests:(state.requests||[]).filter(x=>!x.denied&&x.time>Date.now()-604800000).map(({secret,...x})=>({...x,name:registry[x.app]?.name||x.app})),devices:state.devices.map(({secret,invite,...rest})=>rest)})
  check(post)
  if(p==='/upload'){
@@ -124,7 +138,7 @@ async function handle(q,r){
    if(!row){
     check(queue.length<500&&queue.filter(x=>x.time>now-60000).length<30,'Retry later',429)
     row={id,app:pkg,secret,code,time:now,ref:token().slice(0,10).toUpperCase()}
-    queue.unshift(row);s.requests=queue;await save(s)
+    queue.unshift(row);s.requests=queue;await save(s);signal()
    }
    check(row.app===pkg)
    return send({app:pkg,name:known.name,service:row.denied?'Denied':'Pending',ref:row.ref})
@@ -159,7 +173,7 @@ async function handle(q,r){
   const c=found[0]||{id:token(),name:org,contact:''}
   if(!found.length)s.clients.push(c)
   const expiry=b.expiry?date(b.expiry):''
-  const l={id:token(),app:a.id,client:c.id,plan:'Device license',limit:1,expiry,paused:false}
+  const l={id:token(),app:a.id,client:c.id,plan:b.plan?str(b.plan):'Device license',limit:1,expiry,paused:false}
   check(enabled(l),'Select a later date')
   s.licenses.push(l)
   s.devices.push({id,name:label,license:l.id,secret:row.secret,code:row.code,auto:true,ref:row.ref})
@@ -184,6 +198,13 @@ async function handle(q,r){
  const code=token();s.devices.push({id,name:str(b.name),license:l.id,invite:hash(code),until:Date.now()+86400000})
  extra.invite=origin+'|'+l.app+'|'+code;msg='Issued invitation · '+b.name;break}
  case 'revoke':{const d=find(s.devices,b.id);d.revoked=true;msg='Disconnected · '+d.name;break}
+ case 'charge':{
+ const c=find(s.clients,b.client),ref=str(b.ref)
+ s.charges??=[]
+ check(!s.charges.some(x=>x.ref===ref),'Duplicate bill reference')
+ s.charges.unshift({id,client:c.id,amount:num(b.amount),date:date(b.date),ref})
+ msg='Billed BDT '+b.amount+' · '+c.name;break}
+ case 'cancelCharge':{let x=find(s.charges||[],b.id);check(!x.void);x.void=true;msg='Cancelled bill · '+x.ref;break}
  case 'payment':{let c=find(s.clients,b.client);let ref=str(b.ref);check(!s.payments.some(x=>!x.void&&x.ref===ref),'Duplicate reference')
  s.payments.unshift({id,client:c.id,date:date(b.date),amount:num(b.amount),method:str(b.method),ref});msg='Recorded BDT '+b.amount+' · '+c.name;break}
  case 'void':{let pay=find(s.payments,b.id);pay.void=true;msg='Voided · '+pay.ref;break}
@@ -191,7 +212,7 @@ async function handle(q,r){
  const rel=find(s.releases,b.id);rel.live=b.action==='publish';msg=(rel.live?'Published':'Withdrew')+' · '+rel.app+' '+rel.version;break}
  default:check(false)
  }
- await save(s,msg);send({ok:true,...extra})
+ await save(s,msg);if(['acceptInstall','denyInstall'].includes(b.action))signal();send({ok:true,...extra})
 }
 setInterval(()=>{for(let [k,v] of tickets)if(v.until<Date.now())tickets.delete(k);},60000).unref()
 async function start(){
